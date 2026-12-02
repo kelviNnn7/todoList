@@ -8,9 +8,9 @@ import { scopedStorageKey } from "./lib/scopedStorage";
 
 const source = (path: string) => readFileSync(resolve(process.cwd(), path), "utf8");
 const shellRule = () => source("src/styles.css").match(/\.app-shell\s*\{([^}]*)\}/)?.[1] ?? "";
-const runBootstrap = (storage: Storage) => {
+const runBootstrap = (storage: Storage, systemDark = false) => {
   runInNewContext(source("public/appearance-bootstrap.js"), {
-    window: { localStorage: storage },
+    window: { localStorage: storage, matchMedia: () => ({ matches: systemDark }) },
     document,
   });
 };
@@ -20,6 +20,7 @@ describe("v0.3.10 透明背景回归", () => {
     localStorage.clear();
     document.documentElement.style.removeProperty("--widget-opacity");
     delete document.documentElement.dataset.widgetOpacity;
+    delete document.documentElement.dataset.theme;
   });
 
   it("100% 背景由主元素自身绘制，不再依赖负 z-index 伪元素或外壳 backdrop", () => {
@@ -59,21 +60,44 @@ describe("v0.3.10 透明背景回归", () => {
     expect(document.documentElement.style.getPropertyValue("--widget-opacity")).toBe("0.75");
   });
 
-  it("100% 在首次渲染、blur/focus 与 dragging 状态下都不改变单一 alpha", async () => {
+  it.each(["light", "dark"])("首帧在系统相反主题下采用用户选择的 %s", async (theme) => {
+    localStorage.setItem(scopedStorageKey("appearanceTheme.v1"), theme);
+    for (const opacity of ["55", "60", "100"]) {
+      localStorage.setItem(scopedStorageKey("appearanceOpacity"), opacity);
+      runBootstrap(localStorage, theme === "light");
+      expect(document.documentElement.dataset).toMatchObject({ theme, widgetOpacity: opacity });
+    }
+    const { container } = render(<App/>);
+    await screen.findByText("这一天很清爽");
+    expect(container.querySelector("main")).toHaveAttribute("data-theme", theme);
+    expect(document.documentElement.dataset.theme).toBe(theme);
+  });
+
+  it("缺失、无效或跟随系统的主题可独立于透明度回退", () => {
+    for (const theme of [null, "invalid", "system"]) {
+      localStorage.clear();
+      if (theme) localStorage.setItem(scopedStorageKey("appearanceTheme.v1"), theme);
+      runBootstrap(localStorage, true);
+      expect(document.documentElement.dataset.theme).toBe("dark");
+      expect(document.documentElement.dataset.widgetOpacity).toBeUndefined();
+    }
+  });
+
+  it("100% 在首次渲染、blur/focus 与 dragging 状态下都不改变双层 alpha", async () => {
     localStorage.setItem(scopedStorageKey("appearanceOpacity"), "100");
     const { container } = render(<App/>);
     await screen.findByText("这一天很清爽");
     const shell = container.querySelector("main");
     if (!shell) throw new Error("app shell is missing");
 
-    expect(shell).toHaveStyle({ "--widget-opacity": "1" });
+    const root = document.documentElement;
+    expect(root).toHaveStyle({ "--widget-opacity": "1" });
     fireEvent.blur(window);
-    expect(shell).toHaveStyle({ "--widget-opacity": "1" });
+    expect(root).toHaveStyle({ "--widget-opacity": "1" });
     fireEvent.focus(window);
-    expect(shell).toHaveStyle({ "--widget-opacity": "1" });
+    expect(root).toHaveStyle({ "--widget-opacity": "1" });
     shell.classList.add("dragging");
-    expect(shell).toHaveStyle({ "--widget-opacity": "1" });
-    expect(shell.style.getPropertyValue("--widget-opacity")).toBe("1");
+    expect(root).toHaveStyle({ "--widget-opacity": "1" });
   });
 
   it("macOS 原生窗口保持透明且没有原生 alpha 覆盖 CSS 设置", () => {
@@ -91,11 +115,12 @@ describe("v0.3.10 透明背景回归", () => {
     const shell = container.querySelector("main");
     if (!shell) throw new Error("app shell is missing");
 
-    expect(shell.style.getPropertyValue("--widget-opacity")).toBe("0.55");
+    const root = document.documentElement;
+    expect(root.style.getPropertyValue("--widget-opacity")).toBe("0.55");
     fireEvent.blur(window);
     fireEvent.focus(window);
     shell.classList.add("dragging");
-    expect(shell.style.getPropertyValue("--widget-opacity")).toBe("0.55");
+    expect(root.style.getPropertyValue("--widget-opacity")).toBe("0.55");
     expect(localStorage.getItem(scopedStorageKey("appearanceOpacity"))).toBe("55");
   });
 });

@@ -29,10 +29,20 @@ const initialDraft = (date: Date, type: ItemType, item?: TodoItem): ItemDraft =>
   location: "", meetingUrl: "", reminderMinutes: 15, taskReminderAt: "", taskScheduleMode: "single", repeatWeekdays: [], subtasks: [],
 });
 
+function hasDraftInput(draft: ItemDraft, defaults: ItemDraft) {
+  return Boolean(draft.title.trim() || draft.notes.trim() || draft.location.trim() || draft.meetingUrl.trim()
+    || draft.date !== defaults.date || draft.type !== defaults.type || draft.taskReminderAt
+    || draft.startTime !== defaults.startTime || draft.endTime !== defaults.endTime
+    || draft.reminderMinutes !== defaults.reminderMinutes || draft.taskScheduleMode !== defaults.taskScheduleMode
+    || draft.subtasks.some((subtask) => subtask.title.trim() || subtask.dueAt));
+}
+
 interface Props {
   date: Date;
   initialType: ItemType;
   initialItem?: TodoItem;
+  cachedDraft?: ItemDraft;
+  onDraftChange?: (draft: ItemDraft | undefined) => void;
   anchor?: HTMLElement | null;
   openModality?: "pointer" | "keyboard";
   onClose: () => void;
@@ -44,11 +54,12 @@ interface Placement { top: number; left: number; width: number; maxHeight: numbe
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), Math.max(min, max));
 const wantsReducedMotion = () => typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-export function ItemForm({ date, initialType, initialItem, anchor, openModality = "pointer", onClose, onSave }: Props) {
-  const [draft, setDraft] = useState(() => initialDraft(date, initialType, initialItem));
+export function ItemForm({ date, initialType, initialItem, cachedDraft, onDraftChange, anchor, openModality = "pointer", onClose, onSave }: Props) {
+  const [defaults] = useState(() => initialDraft(date, initialType, initialItem));
+  const [draft, setDraft] = useState(() => cachedDraft ?? defaults);
   const [submitted, setSubmitted] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [advanced, setAdvanced] = useState(Boolean(initialItem) || initialType === "meeting");
+  const [advanced, setAdvanced] = useState(Boolean(initialItem) || (cachedDraft?.type ?? initialType) === "meeting");
   const [phase, setPhase] = useState<"entering" | "open" | "closing">("entering");
   const [placement, setPlacement] = useState<Placement>({ top: 52, left: 8, width: 400, maxHeight: 520, origin: "top right" });
   const [saveError, setSaveError] = useState("");
@@ -56,6 +67,7 @@ export function ItemForm({ date, initialType, initialItem, anchor, openModality 
   const titleInput = useRef<HTMLInputElement>(null);
   const closeTimer = useRef<number | undefined>(undefined);
   const closing = useRef(false);
+  const savingNow = useRef(false);
   const onCloseRef = useRef(onClose);
   const instant = openModality === "keyboard" || wantsReducedMotion();
   const errors = useMemo(() => validateDraft(draft), [draft]);
@@ -78,13 +90,22 @@ export function ItemForm({ date, initialType, initialItem, anchor, openModality 
 
   function requestClose() {
     if (closing.current) return;
-    if (instant) { onCloseRef.current(); return; }
     closing.current = true;
+    if (instant) { onCloseRef.current(); return; }
     setPhase("closing");
     closeTimer.current = window.setTimeout(() => onCloseRef.current(), 120);
   }
 
+  function discardDraft() {
+    if (savingNow.current || closing.current) return;
+    onDraftChange?.(undefined);
+    requestClose();
+  }
+
   useEffect(() => { onCloseRef.current = onClose; }, [onClose]);
+  useLayoutEffect(() => {
+    onDraftChange?.(hasDraftInput(draft, defaults) ? draft : undefined);
+  }, [draft, defaults, onDraftChange]);
 
   useEffect(() => {
     const frame = requestAnimationFrame(() => setPhase("open"));
@@ -96,13 +117,20 @@ export function ItemForm({ date, initialType, initialItem, anchor, openModality 
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !event.isComposing) {
+      if (event.key === "Escape" && !event.isComposing && !savingNow.current) {
         event.preventDefault();
         requestClose();
       }
     };
+    const onOutside = (event: PointerEvent) => {
+      if (!section.current?.contains(event.target as Node) && !anchor?.contains(event.target as Node) && !savingNow.current) requestClose();
+    };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    document.addEventListener("pointerdown", onOutside);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("pointerdown", onOutside);
+    };
   });
 
   useLayoutEffect(() => {
@@ -111,7 +139,7 @@ export function ItemForm({ date, initialType, initialItem, anchor, openModality 
       if (!element) return;
       const viewportWidth = window.innerWidth;
       const viewportHeight = window.innerHeight;
-      const width = Math.min(400, viewportWidth - 16);
+      const width = Math.min(initialItem ? 360 : 306, viewportWidth - 24);
       const anchorRect = anchor?.getBoundingClientRect();
       let left = anchorRect ? anchorRect.right - width : (viewportWidth - width) / 2;
       left = clamp(left, 8, viewportWidth - width - 8);
@@ -129,11 +157,11 @@ export function ItemForm({ date, initialType, initialItem, anchor, openModality 
     measure();
     window.addEventListener("resize", measure);
     return () => window.removeEventListener("resize", measure);
-  }, [anchor, advanced, draft.type, draft.subtasks.length]);
+  }, [anchor, advanced, draft.type, draft.subtasks.length, initialItem]);
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (saving) return;
+    if (savingNow.current || closing.current) return;
     setSubmitted(true);
     setSaveError("");
     if (Object.keys(errors).length) {
@@ -165,6 +193,7 @@ export function ItemForm({ date, initialType, initialItem, anchor, openModality 
       completedDates: scheduleUnchanged ? initialItem?.completedDates ?? [] : [],
       createdAt: initialItem?.createdAt ?? now, updatedAt: now,
     };
+    savingNow.current = true;
     setSaving(true);
     try {
       await onSave(item);
@@ -172,6 +201,7 @@ export function ItemForm({ date, initialType, initialItem, anchor, openModality 
     } catch (error) {
       setSaveError(error instanceof Error && error.message ? error.message : "保存失败，请重试");
     } finally {
+      savingNow.current = false;
       setSaving(false);
     }
   }
@@ -206,9 +236,13 @@ export function ItemForm({ date, initialType, initialItem, anchor, openModality 
     >
       <header className="form-header">
         <div><span className="eyebrow">{initialItem ? "编辑事项" : "快速新增"}</span><h2 id="item-form-title">{dialogTitle}</h2></div>
-        <button type="button" className="icon-button" onClick={requestClose} aria-label="关闭"><X size={17}/></button>
+        <button type="button" className="icon-button" onClick={discardDraft} aria-label="关闭"><X size={17}/></button>
       </header>
-      <form onSubmit={submit} noValidate>
+      <form onSubmit={submit} noValidate onKeyDown={(event) => {
+        if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || event.nativeEvent.isComposing) return;
+        event.preventDefault();
+        if (!savingNow.current && !closing.current) event.currentTarget.requestSubmit();
+      }}>
         <div className="segmented" role="group" aria-label="事项类型">
           <button type="button" className={draft.type === "task" ? "active" : ""} aria-pressed={draft.type === "task"} onClick={() => chooseType("task")}>工作任务</button>
           <button type="button" className={draft.type === "meeting" ? "active" : ""} aria-pressed={draft.type === "meeting"} onClick={() => chooseType("meeting")}>会议</button>
@@ -261,7 +295,7 @@ export function ItemForm({ date, initialType, initialItem, anchor, openModality 
         {saveError && <p className="form-error" role="alert">{saveError}。输入已保留，可重试。</p>}
         <footer className="form-actions">
           <span className="form-hint">仅标题必填</span>
-          <button type="button" className="button secondary" onClick={requestClose}>取消</button>
+          <button type="button" className="button secondary" onClick={discardDraft}>取消</button>
           <button className="button primary" disabled={saving}>{saveLabel}</button>
         </footer>
       </form>

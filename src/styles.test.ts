@@ -8,14 +8,16 @@ const rule = (selector: string) => {
   return css().match(new RegExp(`${escaped}\\s*\\{([^}]*)\\}`))?.[1] ?? "";
 };
 
-describe("v0.3.10 calendar surface contract", () => {
-  it("只在指针悬停格启动 900ms 单圈光束，键盘焦点不启动", () => {
+describe("Paper & Glass surface contract", () => {
+  it("只在指针悬停格启动零延迟 900ms 单圈光束，键盘焦点不启动", () => {
     const source = css();
     expect(source).toContain(".day-beam-trace");
     expect(source).toContain("stroke-width: 1.5");
     expect(source).toContain("animation-name: calendar-beam-trace");
     expect(source).toContain("animation-duration: 900ms");
-    expect(source).toContain("animation-fill-mode: both");
+    expect(source).toContain("animation-delay: 0ms");
+    expect(source).not.toContain("animation-delay: 900ms");
+    expect(source).toContain("animation-fill-mode: forwards");
     expect(source).toContain("url(#day-beam-gradient)");
     expect(source).toContain("stroke-dasharray: 16 84");
     expect(source).toContain("stroke-dashoffset: 0");
@@ -31,22 +33,79 @@ describe("v0.3.10 calendar surface contract", () => {
     expect(source).toMatch(/\.day-cell\.beam-active \.day-beam-trace \{ animation: none; opacity: 0; stroke-dashoffset: 0; \}/);
     expect(source).toContain(".day-beam { position: absolute; inset: 0; z-index: 1;");
     expect(source).toContain("pointer-events: none");
-    expect(source).toContain(".day-beam-static { stroke: rgba(34, 211, 238, .3); }");
+    expect(source).toContain(".day-beam-static { stroke: rgba(34, 211, 238, .3); opacity: 0; }");
+    expect(source).toContain(".day-cell.beam-active .day-beam-static { opacity: 1; }");
+    expect(source).not.toContain("beam-ring");
   });
 
-  it("外壳是唯一的材质层，子表面不再叠加第二层 alpha", () => {
+  it("静态环与移动短划在进入帧同时出现，零延迟跑完 900ms 单圈", () => {
+    const source = css();
+    const immediate = source.indexOf(".day-cell.beam-active .day-beam-static { opacity: 1; }");
+    const trace = source.indexOf(".day-cell.beam-active .day-beam-trace {");
+    expect(immediate).toBeGreaterThan(0);
+    expect(trace).toBeGreaterThan(immediate);
+    const traceRule = rule(".day-cell.beam-active .day-beam-trace");
+    expect(traceRule).toContain("animation-delay: 0ms");
+    expect(traceRule).not.toContain("animation-delay: 900ms");
+    expect(traceRule).toContain("animation-duration: 900ms");
+    expect(traceRule).toContain("animation-iteration-count: 1");
+    expect(source).toMatch(/@keyframes calendar-beam-trace \{\s*0% \{ stroke-dashoffset: 0; opacity: 1; \}/);
+  });
+
+  it("文档根透明、外壳圆角裁剪且不使用被视口裁成直角的阴影", () => {
+    const source = css();
+    expect(source).toContain("html, body, #root { height: 100%; background: transparent; }");
+    expect(source).toContain("#root { isolation: isolate; }");
+    const shell = rule(".app-shell");
+    expect(shell).toContain("overflow: hidden");
+    expect(shell).toContain("border-radius: 21px");
+    expect(shell).toContain("background-clip: padding-box");
+    expect(shell).toContain("isolation: isolate");
+    expect(shell).toContain("box-shadow: inset 0 1px rgba(255, 255, 255, .62);");
+    expect(shell).not.toContain("0 22px 58px");
+
+    const config = JSON.parse(readFileSync(resolve(process.cwd(), "src-tauri/tauri.conf.json"), "utf8"));
+    const mainWindow = config.app.windows.find((window: { label?: string }) => window.label === "main");
+    expect(mainWindow.transparent).toBe(true);
+    expect(mainWindow.shadow).toBe(false);
+    const native = readFileSync(resolve(process.cwd(), "src-tauri/src/lib.rs"), "utf8");
+    expect(native).toContain("set_shadow(false)");
+    expect(native).toContain("set_background_color(Some(tauri::window::Color(0, 0, 0, 0)))");
+  });
+
+  it("勾选、徽标、元信息与展开图标在各自行高内垂直居中", () => {
+    const source = css();
+    const main = rule(".item-main");
+    const check = rule(".check");
+    const badge = rule(".done-badge");
+    const expand = rule(".expand");
+    expect(main).toContain("align-items: center");
+    expect(check).toContain("align-self: center");
+    expect(check).toContain("margin: 0");
+    expect(check).toContain("place-items: center");
+    expect(check).toContain("line-height: 0");
+    expect(source).toContain(".check svg { display: block; }");
+    expect(badge).toContain("display: inline-flex");
+    expect(badge).toContain("align-items: center");
+    expect(rule(".meeting-tag")).toContain("align-items: center");
+    expect(rule(".source-badge")).toContain("align-items: center");
+    expect(expand).toContain("align-self: center");
+    expect(expand).toContain("margin-top: 0");
+    expect(source).toContain(".item-meta svg { flex: 0 0 auto; display: block; }");
+    expect(source).not.toContain(".check {\n  width: 18px; height: 18px; flex: 0 0 auto; margin-top: 1px");
+  });
+
+  it("清单和日历共享面板底色，浮层不重复模糊", () => {
     const source = css();
     const shell = rule(".app-shell");
     expect(shell).toContain("background-color: transparent");
     expect(shell).toContain("background-image: linear-gradient(145deg, rgb(var(--shell-top) / var(--widget-opacity");
     expect(shell).toContain("background-clip: padding-box");
-    expect(shell).not.toContain("backdrop-filter");
-    expect(source).toContain("--surface: transparent");
-    expect(source).toMatch(/\.topbar\s*\{[^}]*background: transparent/);
-    expect(source).toMatch(/\.calendar-panel\s*\{[^}]*background: transparent/);
-    expect(source).toMatch(/\.agenda-header\s*\{[^}]*background: transparent/);
-    expect(source).toMatch(/\.item-group\s*\{[^}]*background: transparent/);
-    expect(source).toMatch(/\.item-form\s*\{[^}]*background: transparent/);
+    expect(source).toContain("--panel-surface: rgb(var(--paper-rgb) / .22)");
+    expect(source).toMatch(/\.calendar-panel \{ background: var\(--panel-surface\)/);
+    expect(source).toMatch(/\.app-shell \.agenda \{[^}]*background: var\(--panel-surface\)/);
+    expect(source).not.toContain(".agenda::after");
+    expect(source).toContain(".item-form { background: var(--paper); -webkit-backdrop-filter: none; backdrop-filter: none;");
     expect(source).not.toMatch(/\.app-shell[^{]*\{[^}]*opacity:/);
     expect(source).not.toMatch(/\.app-shell::(?:before|after)/);
   });
@@ -55,6 +114,8 @@ describe("v0.3.10 calendar surface contract", () => {
     const source = css();
     expect(source).toMatch(/\.app-shell\.opaque \{ background-color: rgb\(var\(--shell-bottom\)\); background-image: none; border-color: rgb\(var\(--shell-border-rgb\)\); \}/);
     expect(source).toContain("@media (prefers-reduced-transparency: reduce)");
+    expect(source).toContain(".app-shell.opaque { --panel-surface: var(--paper);");
+    expect(source).toMatch(/prefers-reduced-transparency: reduce\)\s*\{\s*\.app-shell, \.app-shell:not\(\.opaque\) \{ --panel-surface: var\(--paper\)/);
     expect(source).toMatch(/prefers-reduced-transparency: reduce\)[\s\S]*?\.app-shell \{[^}]*background-color: rgb\(var\(--shell-bottom\)\)[^}]*background-image: none;[^}]*border-color: rgb\(var\(--shell-border-rgb\)\);/);
     expect(source).toContain("--widget-opacity: .95");
   });
@@ -100,9 +161,9 @@ describe("v0.3.10 calendar surface contract", () => {
     expect(source).toContain(".day-cell.outside-month:not(.selected) .dot { opacity: .62; }");
   });
 
-  it("浮层只遮蔽重叠正文，不铺全屏遮罩", () => {
+  it("浮层不修改背景正文，也不铺全屏黑色遮罩", () => {
     const source = css();
-    expect(source).toMatch(/\.overlay-occluded, \.overlay-occluded \* \{\s*color: transparent !important;/);
+    expect(source).not.toContain(".overlay-occluded");
     expect(source).not.toContain("backdrop: rgba(0, 0, 0");
   });
 });

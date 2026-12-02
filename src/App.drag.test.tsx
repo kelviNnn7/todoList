@@ -5,7 +5,7 @@ import { scopedStorageKey } from "./lib/scopedStorage";
 
 const desktop = vi.hoisted(() => ({
   isDesktopRuntime: vi.fn(() => true),
-  invoke: vi.fn(async (command: string) => command === "list_items" ? [] as string[] : undefined),
+  invoke: vi.fn<(command: string, args?: Record<string, unknown>) => Promise<string[] | undefined>>(async (command) => command === "list_items" ? [] as string[] : undefined),
   listen: vi.fn(async () => () => undefined),
   isAutostartEnabled: vi.fn(async () => false),
   setAutostartEnabled: vi.fn(async () => undefined),
@@ -37,6 +37,22 @@ describe("App 窗口拖动与透明度", () => {
     localStorage.clear();
     desktop.startDragging.mockReset();
     desktop.startDragging.mockImplementation(() => new Promise<void>(() => undefined));
+  });
+
+  it("Dock 角标计入已开始的未完成会议，完成后清零", async () => {
+    const now = new Date();
+    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString();
+    desktop.invoke.mockImplementationOnce(async () => [JSON.stringify({
+      id: "started-meeting", type: "meeting", title: "已开始的会议", startAt: start, completed: false,
+      reminderMinutes: null, notes: "", location: "", meetingUrl: "", subtasks: [], createdAt: start, updatedAt: start,
+    })]);
+    render(<App/>);
+    const title = await screen.findByText("已开始的会议");
+    await waitFor(() => expect(desktop.invoke).toHaveBeenCalledWith("update_dock_badge", { count: 1 }));
+    desktop.invoke.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "标记为完成" }));
+    await waitFor(() => expect(desktop.invoke).toHaveBeenCalledWith("update_dock_badge", { count: 0 }));
+    expect(title).toBeInTheDocument();
   });
 
   it("原生拖动 promise 完成后总会结束 dragging，不会把 .7 透明度残留到窗口失焦", async () => {
@@ -115,16 +131,16 @@ describe("App 窗口拖动与透明度", () => {
   it("拖动与失焦都不会覆盖用户 55% 透明度设置", async () => {
     localStorage.setItem(scopedStorageKey("appearanceOpacity"), "55");
     const { shell, topbar } = await renderApp();
-    expect(shell.style.getPropertyValue("--widget-opacity")).toBe("0.55");
+    expect(document.documentElement.style.getPropertyValue("--widget-opacity")).toBe("0.55");
 
     pendingDrag();
     fireEvent.mouseDown(topbar, { button: 0 });
     await waitFor(() => expect(shell).toHaveClass("dragging"));
-    expect(shell.style.getPropertyValue("--widget-opacity")).toBe("0.55");
+    expect(document.documentElement.style.getPropertyValue("--widget-opacity")).toBe("0.55");
 
     fireEvent.blur(window);
     await waitFor(() => expect(shell).not.toHaveClass("dragging"));
-    expect(shell.style.getPropertyValue("--widget-opacity")).toBe("0.55");
+    expect(document.documentElement.style.getPropertyValue("--widget-opacity")).toBe("0.55");
     expect(localStorage.getItem(scopedStorageKey("appearanceOpacity"))).toBe("55");
   });
 });

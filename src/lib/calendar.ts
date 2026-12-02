@@ -46,31 +46,18 @@ export function isMeetingPending(item: TodoItem, now = new Date()): boolean {
 }
 
 export function calendarBadge(items: TodoItem[], date: Date, now = new Date()): { count: number; overdue: boolean } {
-  const dateIsPast = isBefore(startOfDay(date), startOfDay(now));
-  return itemsForDate(items, date).reduce<{ count: number; overdue: boolean }>((badge, item) => {
-    if (item.type === "task") {
-      if (!itemOccurrenceForDate(item, date).completed) {
-        badge.count += 1;
-        badge.overdue ||= dateIsPast;
-      }
-      return badge;
-    }
-    if (isMeetingPending(item, now)) badge.count += 1;
-    return badge;
-  }, { count: 0, overdue: false });
+  const taskCount = pendingCountForDate(items, date, "task");
+  return {
+    count: taskCount + pendingCountForDate(items, date, "meeting"),
+    overdue: taskCount > 0 && isBefore(startOfDay(date), startOfDay(now)),
+  };
 }
 
-/**
- * Pending count for the selected day header. It follows the same projection as
- * the calendar badge: incomplete task occurrences plus meetings that have not
- * started yet. Completed items stay in the list but never inflate this count.
- */
-export function pendingCountForDate(items: TodoItem[], date: Date, filter: FilterType = "all", now = new Date()): number {
-  return itemsForDate(items, date).reduce((count, item) => {
-    if (filter !== "all" && item.type !== filter) return count;
-    if (item.type === "task") return count + (itemOccurrenceForDate(item, date).completed ? 0 : 1);
-    return count + (isMeetingPending(item, now) ? 1 : 0);
-  }, 0);
+/** Counts unfinished occurrences on the day, including meetings already started. */
+export function pendingCountForDate(items: TodoItem[], date: Date, filter: FilterType = "all"): number {
+  return itemsForDate(items, date).filter((item) =>
+    (filter === "all" || item.type === filter) && !itemOccurrenceForDate(item, date).completed,
+  ).length;
 }
 
 export interface AgendaGroups {

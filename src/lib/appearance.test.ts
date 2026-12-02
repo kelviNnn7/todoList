@@ -4,6 +4,7 @@ import {
   MAX_WIDGET_OPACITY,
   MIN_WIDGET_OPACITY,
   applyWidgetOpacity,
+  normalizeTheme,
   normalizeWidgetOpacity,
   readStoredWidgetOpacity,
 } from "./appearance";
@@ -41,7 +42,7 @@ describe("外观透明度归一化", () => {
     expect(readStoredWidgetOpacity()).toBe(DEFAULT_WIDGET_OPACITY);
   });
 
-  it("在 React 挂载前把单一 alpha 写到文档根元素", () => {
+  it("把窗口透明度写到文档根元素", () => {
     expect(applyWidgetOpacity(100)).toBe(100);
     expect(document.documentElement.style.getPropertyValue("--widget-opacity")).toBe("1");
     expect(document.documentElement.dataset.widgetOpacity).toBe("100");
@@ -49,6 +50,12 @@ describe("外观透明度归一化", () => {
     expect(applyWidgetOpacity(57)).toBe(55);
     expect(document.documentElement.style.getPropertyValue("--widget-opacity")).toBe("0.55");
     expect(document.documentElement.dataset.widgetOpacity).toBe("55");
+  });
+
+  it("主题非法值回退到系统", () => {
+    expect(normalizeTheme("dark")).toBe("dark");
+    expect(normalizeTheme("light")).toBe("light");
+    expect(normalizeTheme(null)).toBe("system");
   });
 
   it("可显式指定应用透明度的根节点", () => {

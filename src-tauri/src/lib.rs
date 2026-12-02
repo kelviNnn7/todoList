@@ -1,5 +1,6 @@
 use rusqlite::{params, Connection};
 use std::{
+    path::Path,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Mutex,
@@ -20,6 +21,8 @@ const APP_GROUP_IDENTIFIER: &str = "group.com.todo.desktop";
 const APP_URL_SCHEME: &str = "todo-widget";
 const DATA_FILE_NAME: &str = "todo.db";
 const WIDGET_RELOADER_NAME: &str = "WidgetReloader";
+const WIDGET_SNAPSHOT_NAME: &str = "todo-widget.json";
+const DEFAULT_WIDGET_OPACITY: u64 = 95;
 
 struct DatabaseState(Mutex<Connection>);
 struct TrayState(Mutex<Option<CheckMenuItem<tauri::Wry>>>);
@@ -110,14 +113,34 @@ fn schedule_window_position_save(window: &tauri::Window) {
     });
 }
 
+fn widget_snapshot_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    app.path()
+        .home_dir()
+        .map(|home| {
+            home.join(format!("Library/Group Containers/{APP_GROUP_IDENTIFIER}"))
+                .join(WIDGET_SNAPSHOT_NAME)
+        })
+        .map_err(|error| error.to_string())
+}
+
+fn saved_widget_opacity(snapshot: &Path) -> Option<u64> {
+    std::fs::read(snapshot)
+        .ok()
+        .and_then(|data| serde_json::from_slice::<serde_json::Value>(&data).ok())
+        .and_then(|value| value["opacity"].as_u64())
+        .filter(|opacity| (55..=100).contains(opacity))
+}
+
 fn write_widget_snapshot(
     app: &tauri::AppHandle,
     connection: &Connection,
     opacity: u64,
 ) -> Result<(), String> {
-    let home = app.path().home_dir().map_err(|error| error.to_string())?;
-    let directory = home.join(format!("Library/Group Containers/{APP_GROUP_IDENTIFIER}"));
-    std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    let path = widget_snapshot_path(app)?;
+    let directory = path
+        .parent()
+        .ok_or("widget snapshot directory is missing")?;
+    std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
     let mut statement = connection
         .prepare("SELECT payload FROM items ORDER BY updated_at DESC")
         .map_err(|error| error.to_string())?;
@@ -140,8 +163,7 @@ fn write_widget_snapshot(
         serde_json::to_vec(&snapshot).map_err(|error| error.to_string())?,
     )
     .map_err(|error| error.to_string())?;
-    std::fs::rename(temporary, directory.join("todo-widget.json"))
-        .map_err(|error| error.to_string())?;
+    std::fs::rename(temporary, path).map_err(|error| error.to_string())?;
     if let Ok(executable) = std::env::current_exe() {
         if let Some(parent) = executable.parent() {
             let reloader = parent.join(WIDGET_RELOADER_NAME);
@@ -274,9 +296,17 @@ fn set_widget_opacity(
     opacity: u64,
 ) -> Result<(), String> {
     let opacity = opacity.clamp(55, 100);
-    preferences.widget_opacity.store(opacity, Ordering::Relaxed);
     let connection = database.0.lock().map_err(|error| error.to_string())?;
-    write_widget_snapshot(&app, &connection, opacity)
+    write_widget_snapshot(&app, &connection, opacity)?;
+    preferences.widget_opacity.store(opacity, Ordering::Relaxed);
+    Ok(())
+}
+
+#[tauri::command]
+fn update_dock_badge(window: WebviewWindow, count: i64) -> Result<(), String> {
+    window
+        .set_badge_count((count > 0).then_some(count))
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -337,7 +367,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(WindowPreferences {
             edge_snap: AtomicBool::new(true),
-            widget_opacity: AtomicU64::new(95),
+            widget_opacity: AtomicU64::new(DEFAULT_WIDGET_OPACITY),
             ..Default::default()
         })
         .manage(TrayState(Mutex::new(None)))
@@ -368,28 +398,46 @@ pub fn run() {
             send_task_notification,
             show_main_window,
             set_widget_opacity,
+            update_dock_badge,
             set_window_mode,
             set_position_locked,
             set_edge_snap,
             set_desktop_widget_mode
         ])
         .setup(|app| {
+            // Keep the transparent, undecorated window free of AppKit shadow
+            // and background painting. The rounded shell is the only painted
+            // surface; a native shadow can extend past the CSS radius on some
+            // macOS versions, and a clear NSWindow avoids focus repaints.
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_shadow(false);
+                let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+            }
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
             let connection = Connection::open(data_dir.join(DATA_FILE_NAME))?;
             migrate_database(&connection)?;
             app.manage(DatabaseState(Mutex::new(connection)));
-            if let Ok(connection) = app.state::<DatabaseState>().0.lock() {
-                if let Err(error) = write_widget_snapshot(app.handle(), &connection, 95) {
-                    eprintln!("failed to initialize widget snapshot: {error}");
+            let saved_opacity = widget_snapshot_path(app.handle())
+                .ok()
+                .and_then(|path| saved_widget_opacity(&path));
+            let opacity = saved_opacity.unwrap_or(DEFAULT_WIDGET_OPACITY);
+            app.state::<WindowPreferences>()
+                .widget_opacity
+                .store(opacity, Ordering::Relaxed);
+            if saved_opacity.is_none() {
+                if let Ok(connection) = app.state::<DatabaseState>().0.lock() {
+                    if let Err(error) = write_widget_snapshot(app.handle(), &connection, opacity) {
+                        eprintln!("failed to initialize widget snapshot: {error}");
+                    }
                 }
             }
-            let show = MenuItem::with_id(app, "show", "显示 BluNote", true, None::<&str>)?;
-            let lock = CheckMenuItem::with_id(app, "lock", "锁定位置", true, false, None::<&str>)?;
+            let show = MenuItem::with_id(app, "show", "显示窗口", true, None::<&str>)?;
+            let lock = CheckMenuItem::with_id(app, "lock", "位置锁定", true, false, None::<&str>)?;
             if let Ok(mut item) = app.state::<TrayState>().0.lock() {
                 *item = Some(lock.clone());
             }
-            let quit = MenuItem::with_id(app, "quit", "退出 BluNote", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show, &lock, &quit])?;
             let lock_menu = lock.clone();
             TrayIconBuilder::new()
@@ -567,5 +615,18 @@ mod tests {
         let flags = persisted_window_state_flags();
         assert!(flags.contains(StateFlags::POSITION));
         assert!(!flags.contains(StateFlags::SIZE));
+    }
+    #[test]
+    fn startup_preserves_the_saved_widget_opacity() {
+        let path =
+            std::env::temp_dir().join(format!("widget-opacity-test-{}.json", std::process::id()));
+        std::fs::write(&path, r#"{"version":2,"opacity":55,"items":[]}"#).unwrap();
+        let saved = saved_widget_opacity(&path);
+        std::fs::write(&path, r#"{"opacity":101}"#).unwrap();
+        let invalid = saved_widget_opacity(&path);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(saved, Some(55));
+        assert_eq!(invalid, None);
+        assert_eq!(saved_widget_opacity(&path), None);
     }
 }

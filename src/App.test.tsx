@@ -6,6 +6,7 @@ import App from "./App";
 import { scopedStorageKey } from "./lib/scopedStorage";
 import { dateKey, weekDays } from "./lib/calendar";
 import type { TodoItem } from "./types";
+import { version } from "../package.json";
 
 const baseItem = (overrides: Partial<TodoItem> = {}): TodoItem => {
   const now = new Date();
@@ -35,12 +36,49 @@ describe("App", () => {
     expect(container.querySelectorAll('.day-cell[tabindex="0"]')).toHaveLength(1);
   });
 
-  it("可以切换为完整月视图并分别保存偏好", async () => {
+  it("可以切换为完整月视图，偏好只保留在当前会话", async () => {
     const user = userEvent.setup();
     const { container } = render(<App/>);
     await user.click(screen.getByRole("button", { name: "月" }));
     expect(container.querySelectorAll(".calendar-grid button").length).toBeGreaterThanOrEqual(35);
+    expect(localStorage.getItem(scopedStorageKey("calendarView.widget"))).toBeNull();
+  });
+
+  it("升级用户即使存有旧月偏好，冷启动仍进入周视图", async () => {
+    localStorage.setItem(scopedStorageKey("calendarView.widget"), "month");
+    localStorage.setItem(scopedStorageKey("calendarView.expanded"), "month");
+    const { container } = render(<App/>);
+    await screen.findByText("这一天很清爽");
+
+    expect(container.querySelector(".calendar-panel")).toHaveClass("week");
+    expect(container.querySelectorAll(".calendar-grid button")).toHaveLength(7);
+    // Historical preferences are ignored, not deleted or rewritten.
     expect(localStorage.getItem(scopedStorageKey("calendarView.widget"))).toBe("month");
+    expect(localStorage.getItem(scopedStorageKey("calendarView.expanded"))).toBe("month");
+  });
+
+  it("紧凑与展开首次进入各自默认周，同会话内分别记住手动选择", async () => {
+    const user = userEvent.setup();
+    const { container } = render(<App/>);
+    await screen.findByText("这一天很清爽");
+    const panel = () => container.querySelector(".calendar-panel");
+
+    expect(panel()).toHaveClass("week");
+    await user.click(screen.getByRole("button", { name: "月" }));
+    expect(panel()).toHaveClass("month");
+
+    await user.click(screen.getByRole("button", { name: "展开窗口" }));
+    expect(panel()).toHaveClass("week");
+    await user.click(screen.getByRole("button", { name: "月" }));
+    expect(panel()).toHaveClass("month");
+
+    await user.click(screen.getByRole("button", { name: "收起挂件" }));
+    expect(panel()).toHaveClass("month");
+    await user.click(screen.getByRole("button", { name: "周" }));
+    expect(panel()).toHaveClass("week");
+
+    await user.click(screen.getByRole("button", { name: "展开窗口" }));
+    expect(panel()).toHaveClass("month");
   });
 
   it("跨过周日午夜后自动展示新一周和当天待办", () => {
@@ -59,8 +97,8 @@ describe("App", () => {
   it("跨过月末午夜后自动展示新月份和当天待办", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(2026, 8, 30, 23, 59, 50));
-    localStorage.setItem(scopedStorageKey("calendarView.widget"), "month");
     render(<App/>);
+    fireEvent.click(screen.getByRole("button", { name: "月" }));
     expect(screen.getByText("2026年 9月")).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "9月30日待办列表" })).toBeInTheDocument();
 
@@ -95,14 +133,136 @@ describe("App", () => {
     expect(screen.getByText("请输入事项标题")).toBeInTheDocument();
   });
 
+  it("取消会丢弃快速新增草稿并保持当前选中日", async () => {
+    const user = userEvent.setup();
+    const { container } = render(<App/>);
+    await user.click(screen.getByRole("button", { name: "月" }));
+    const day = addDays(new Date(), 1);
+    await user.click(dayCell(container, day)!);
+    const trigger = screen.getByRole("button", { name: "新增事项" });
+    await user.click(trigger);
+    await user.type(screen.getByRole("textbox", { name: /标题/ }), "明确放弃的标题");
+    await user.click(screen.getByRole("button", { name: "取消" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "新建事项" })).toBeNull());
+    await user.click(trigger);
+    expect(screen.getByRole("textbox", { name: /标题/ })).toHaveValue("");
+    expect(container.querySelector('input[type="date"]')).toHaveValue(dateKey(day));
+  });
+
+  it("同日期和入口会恢复点外部暂存的草稿，保存后清空", async () => {
+    const user = userEvent.setup();
+    render(<App/>);
+    const trigger = screen.getByRole("button", { name: "新增事项" });
+    await user.click(trigger);
+    await user.type(screen.getByRole("textbox", { name: /标题/ }), "暂存的任务");
+    await user.click(screen.getByText("BluNote"));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "新建事项" })).toBeNull());
+    await user.click(trigger);
+    expect(screen.getByRole("textbox", { name: /标题/ })).toHaveValue("暂存的任务");
+    await user.click(screen.getByRole("button", { name: "保存任务" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "新建事项" })).toBeNull());
+    await user.click(trigger);
+    expect(screen.getByRole("textbox", { name: /标题/ })).toHaveValue("");
+    expect(storedItems()).toHaveLength(1);
+  });
+
+  it.each(["日期", "类型"])("暂存后切换初始%s，以当前入口新建", async (switchBy) => {
+    const user = userEvent.setup();
+    const { container } = render(<App/>);
+    await user.click(screen.getByRole("button", { name: "月" }));
+    const trigger = screen.getByRole("button", { name: "新增事项" });
+    await user.click(trigger);
+    await user.type(screen.getByRole("textbox", { name: /标题/ }), "上一入口的任务");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "新建事项" })).toBeNull());
+    const day = switchBy === "日期" ? addDays(new Date(), 1) : new Date();
+    if (switchBy === "日期") await user.click(dayCell(container, day)!);
+    else await user.click(within(screen.getByRole("navigation", { name: "事项筛选" })).getByRole("button", { name: /会议/ }));
+    await user.click(trigger);
+    expect(screen.getByRole("textbox", { name: /标题/ })).toHaveValue("");
+    expect(container.querySelector('input[type="date"]')).toHaveValue(dateKey(day));
+    expect(screen.getByRole("button", { name: switchBy === "日期" ? "保存任务" : "保存会议" })).toBeInTheDocument();
+  });
+
+  it("列出窗外会议、从溢出栏目打开详情并返回对应日历格", async () => {
+    const day = new Date();
+    const at = (hour: number, minute = 0) => new Date(day.getFullYear(), day.getMonth(), day.getDate(), hour, minute).toISOString();
+    localStorage.setItem(scopedStorageKey("items.v1"), JSON.stringify([
+      baseItem({ id: "early", title: "晨会", type: "meeting", startAt: at(7), endAt: at(7, 30), dueAt: null }),
+      baseItem({ id: "late", title: "晚间讨论", type: "meeting", startAt: at(19), endAt: at(20), dueAt: null }),
+    ]));
+    const { container } = render(<App/>);
+    fireEvent.click(screen.getByRole("button", { name: "展开窗口" }));
+    const timeline = within(screen.getByRole("region", { name: "每周时间轴" }));
+    for (const [label, title] of [["早间", "晨会"], ["晚间", "晚间讨论"]]) {
+      fireEvent.click(await timeline.findByRole("button", { name: new RegExp(label) }));
+      fireEvent.click(timeline.getByRole("button", { name: title }));
+      fireEvent.click(screen.getByRole("button", { name: "在日历中查看" }));
+      expect(screen.queryByRole("button", { name: "在日历中查看" })).toBeNull();
+      expect(dayCell(container, day)).toHaveFocus();
+    }
+  });
+
+  it("锚点、筛选和日期角标统计已开始的未完成会议，空日文案准确", async () => {
+    const day = new Date();
+    const startAt = new Date(day.getFullYear(), day.getMonth(), day.getDate()).toISOString();
+    localStorage.setItem(scopedStorageKey("items.v1"), JSON.stringify([
+      baseItem(),
+      baseItem({ id: "done-task", completed: true }),
+      baseItem({ id: "started", title: "已开始的会议", type: "meeting", startAt, dueAt: null }),
+      baseItem({ id: "done-meeting", type: "meeting", startAt, completed: true, dueAt: null }),
+    ]));
+    const { container } = render(<App/>);
+    expect(await screen.findByText("1 项未完成会议 · 1 项未完成待办")).toBeInTheDocument();
+    expect(screen.getByRole("progressbar", { name: "当日任务完成进度" })).toHaveAttribute("aria-valuetext", "1/2 项");
+    expect(dayCell(container, day)).toHaveAttribute("aria-label", expect.stringContaining("2 项未完成"));
+    fireEvent.click(screen.getByRole("button", { name: "月" }));
+    fireEvent.click(dayCell(container, addDays(day, -1))!);
+    expect(screen.getByText("当天没有安排")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["跳过冲突", ["现场补充"]],
+    ["覆盖已有", ["来自日历"]],
+    ["另存为新副本", ["现场补充", "来自日历"]],
+  ] as const)("ICS 同 UID 选择%s后才按选择写入", async (action, titles) => {
+    localStorage.setItem(scopedStorageKey("items.v1"), JSON.stringify([
+      baseItem({ id: "ics:existing", title: "现场补充", notes: "本机备注", type: "meeting", startAt: new Date().toISOString() }),
+    ]));
+    const { container } = render(<App/>);
+    await screen.findByText("现场补充");
+    const file = { size: 200, text: async () => "BEGIN:VEVENT\nUID:existing\nSUMMARY:来自日历\nDTSTART:20260820T093000Z\nRRULE:FREQ=DAILY\nEND:VEVENT" };
+    fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [file] } });
+    const dialog = within(await screen.findByRole("dialog", { name: "确认导入 ICS 日历" }));
+    expect(dialog.getByText(/RRULE/)).toBeInTheDocument();
+    expect(storedItems().map(({ title }) => title)).toEqual(["现场补充"]);
+    fireEvent.click(dialog.getByRole("button", { name: action }));
+    await screen.findByText(/已导入/);
+    expect(storedItems().map(({ title }) => title).sort()).toEqual([...titles].sort());
+    const edited = storedItems().find(({ title }) => title === "现场补充");
+    if (edited) expect(edited.notes).toBe("本机备注");
+    expect(new Set(storedItems().map(({ id }) => id)).size).toBe(titles.length);
+  });
+
+  it("ICS 文件超出 5 MiB 时在读取前拒绝", async () => {
+    const { container } = render(<App/>);
+    const text = vi.fn();
+    fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [{ size: 5 * 1024 * 1024 + 1, text }] } });
+    expect(await screen.findByRole("alert")).toHaveTextContent("ICS 文件不能超过 5 MB");
+    expect(text).not.toHaveBeenCalled();
+  });
+
   it("可以设置桌面小组件和外观透明度", async () => {
     const user = userEvent.setup();
     const { container } = render(<App/>);
     await user.click(screen.getByRole("button", { name: "设置" }));
+    expect(screen.getByText(new RegExp(`版本 v${version}`))).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "窗口与提醒" }));
     await user.click(screen.getByRole("checkbox", { name: /桌面小组件/ }));
+    await user.click(screen.getByRole("button", { name: "外观" }));
     fireEvent.change(screen.getByRole("slider", { name: "外观透明度" }), { target: { value: "75" } });
     expect(container.querySelector("main")).toHaveClass("desktop-widget");
-    expect(container.querySelector("main")).toHaveAttribute("style", expect.stringContaining("--widget-opacity: 0.75"));
+    expect(document.documentElement.style.getPropertyValue("--widget-opacity")).toBe("0.75");
     expect(localStorage.getItem(scopedStorageKey("desktopWidget"))).toBe("true");
     expect(localStorage.getItem(scopedStorageKey("appearanceOpacity"))).toBe("75");
   });
@@ -140,14 +300,14 @@ describe("App", () => {
   it("月视图用琥珀点标记逾期且提供非颜色语义", async () => {
     const now = new Date();
     const yesterday = addDays(now, -1);
-    localStorage.setItem(scopedStorageKey("calendarView.widget"), "month");
     localStorage.setItem(scopedStorageKey("items.v1"), JSON.stringify([baseItem({ id: "overdue", type: "task", title: "逾期任务", dueAt: new Date(yesterday.getFullYear(), yesterday.getMonth(), yesterday.getDate(), 23, 59, 59).toISOString() })]));
     const { container } = render(<App/>);
+    fireEvent.click(screen.getByRole("button", { name: "月" }));
 
     await waitFor(() => expect(container.querySelector(".day-cell.has-overdue")).toBeInTheDocument());
     const cell = container.querySelector<HTMLElement>(".day-cell.has-overdue");
     expect(cell).toHaveAttribute("aria-label", expect.stringContaining("有逾期事项"));
-    expect(cell).toHaveAttribute("aria-label", expect.stringContaining("1 项待处理"));
+    expect(cell).toHaveAttribute("aria-label", expect.stringContaining("1 项未完成"));
     expect(cell?.querySelector(".dot.overdue")).toBeInTheDocument();
   });
 
@@ -167,9 +327,9 @@ describe("App", () => {
     expect(screen.getByRole("dialog", { name: "更多设置" })).toBeInTheDocument();
 
     await user.tab();
-    expect(screen.getByRole("checkbox", { name: /桌面小组件/ })).toHaveFocus();
+    expect(screen.getByRole("button", { name: "外观" })).toHaveFocus();
     await user.tab();
-    expect(screen.getByRole("checkbox", { name: /锁定位置/ })).toHaveFocus();
+    expect(screen.getByRole("button", { name: "窗口与提醒" })).toHaveFocus();
 
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog", { name: "更多设置" })).not.toBeInTheDocument();
@@ -319,7 +479,7 @@ describe("App", () => {
     expect(within(timed).getByText("设计系统周会")).toBeInTheDocument();
   });
 
-  it("切换窗口大小保留选中日期、筛选、视图与已展开任务", async () => {
+  it("切换窗口大小保留选中日期、筛选与已展开任务，视图按布局各自记忆", async () => {
     const now = new Date();
     const task = baseItem({ id: "notes-task", title: "保留展开状态", notes: "详情不应收起" });
     localStorage.setItem(scopedStorageKey("items.v1"), JSON.stringify([task]));
@@ -330,14 +490,16 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("button", { name: /^工作清单/ }));
     await user.click(screen.getByRole("button", { name: "展开详情" }));
     expect(screen.getByText("详情不应收起")).toBeInTheDocument();
-    const titleBefore = container.querySelector(".calendar-title")?.textContent;
     const regionBefore = screen.getByRole("region", { name: `${format(now, "M月d日")}待办列表` });
 
     await user.click(screen.getByRole("button", { name: "展开窗口" }));
 
     expect(screen.getByRole("region", { name: `${format(now, "M月d日")}待办列表` })).toBe(regionBefore);
     expect(screen.getByRole("button", { name: /^工作清单/ })).toHaveAttribute("aria-pressed", "true");
-    expect(container.querySelector(".calendar-title")).toHaveTextContent(titleBefore ?? "");
+    // Expanded mode has not been used yet in this session, so it starts at week
+    // even though the compact layout was manually switched to month.
+    expect(container.querySelector(".calendar-panel")).toHaveClass("week");
+    expect(container.querySelector(".calendar-title")).toHaveTextContent(format(weekDays(now)[0], "M月d日"));
     expect(screen.getByText("详情不应收起")).toBeInTheDocument();
   });
 
@@ -351,11 +513,11 @@ describe("App", () => {
     });
     localStorage.setItem(scopedStorageKey("items.v1"), JSON.stringify([task]));
     const user = userEvent.setup(); render(<App/>);
-    expect(await screen.findByText("1 项待处理")).toBeInTheDocument();
+    expect(await screen.findByText("1 项未完成")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "标记为完成" }));
 
-    expect(await screen.findByText("0 项待处理")).toBeInTheDocument();
-    expect(screen.getByText("已标记完成")).toBeInTheDocument();
+    expect(await screen.findByText("0 项未完成")).toBeInTheDocument();
+    expect(screen.getByText("「整理评审要点」已完成")).toBeInTheDocument();
     expect(storedItems()[0].completed).toBe(true);
     expect(storedItems()[0].subtasks.every((subtask) => subtask.completed)).toBe(true);
     expect(screen.getByText("整理评审要点")).toBeInTheDocument();
@@ -364,7 +526,7 @@ describe("App", () => {
     expect(screen.getByRole("checkbox", { name: /汇总清单/ })).toBeChecked();
     await user.click(screen.getByRole("button", { name: "撤销" }));
 
-    expect(await screen.findByText("1 项待处理")).toBeInTheDocument();
+    expect(await screen.findByText("1 项未完成")).toBeInTheDocument();
     expect(storedItems()[0].completed).toBe(false);
     expect(storedItems()[0].subtasks.every((subtask) => !subtask.completed)).toBe(true);
   });
@@ -407,7 +569,7 @@ describe("App", () => {
     expect(await screen.findByText("汇总评审反馈")).toBeInTheDocument();
     await waitFor(() => expect(newButton).toHaveFocus());
     expect(screen.queryByRole("dialog", { name: "新建事项" })).not.toBeInTheDocument();
-    expect(screen.getByText("1 项待处理")).toBeInTheDocument();
+    expect(screen.getByText("1 项未完成")).toBeInTheDocument();
   });
 });
 
@@ -464,7 +626,7 @@ describe("App completion safety", () => {
     const user = userEvent.setup(); render(<App/>);
     await screen.findByText("原始标题");
     await user.click(screen.getByRole("button", { name: "标记为完成" }));
-    await screen.findByText("已标记完成");
+    await screen.findByText("「原始标题」已完成");
     await user.click(screen.getByRole("button", { name: "展开详情" }));
     await user.click(screen.getByRole("button", { name: /编辑任务：原始标题/ }));
     const title = screen.getByLabelText("标题");

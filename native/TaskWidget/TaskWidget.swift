@@ -20,8 +20,16 @@ struct SharedItem: Codable, Identifiable {
     let taskSchedule: WeeklyTaskSchedule?
     let completedDates: [String]?
 
+    private static let fractionalDateFormatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+    private static let standardDateFormatter = ISO8601DateFormatter()
+
     var date: Date? {
-        ISO8601DateFormatter().date(from: type == "meeting" ? (startAt ?? "") : (dueAt ?? ""))
+        guard let timestamp = type == "meeting" ? startAt : dueAt else { return nil }
+        return Self.fractionalDateFormatter.date(from: timestamp) ?? Self.standardDateFormatter.date(from: timestamp)
     }
 
     func isActive(on date: Date, calendar: Calendar) -> Bool {
@@ -53,12 +61,12 @@ struct WidgetEntry: TimelineEntry {
     let date: Date
     let opacity: Double
     let tasks: [SharedItem]
-    let meeting: SharedItem?
+    let meetings: [SharedItem]
 }
 
 struct WidgetProvider: TimelineProvider {
     func placeholder(in context: Context) -> WidgetEntry {
-        WidgetEntry(date: Date(), opacity: 95, tasks: [SharedItem(id: "sample", type: "task", title: "完成今日计划", notes: nil, startAt: nil, dueAt: nil, completed: false, taskSchedule: nil, completedDates: nil)], meeting: nil)
+        WidgetEntry(date: Date(), opacity: 95, tasks: [SharedItem(id: "sample", type: "task", title: "完成今日计划", notes: nil, startAt: nil, dueAt: nil, completed: false, taskSchedule: nil, completedDates: nil)], meetings: [])
     }
 
     func getSnapshot(in context: Context, completion: @escaping (WidgetEntry) -> Void) {
@@ -73,12 +81,13 @@ struct WidgetProvider: TimelineProvider {
     private func entry() -> WidgetEntry {
         let snapshot = loadSnapshot()
         let calendar = Calendar.current
-        let active = snapshot.items.filter { $0.type == "task" ? $0.isActive(on: Date(), calendar: calendar) : !$0.completed }
-        let tasks = active.filter { $0.type == "task" && $0.isScheduled(on: Date(), calendar: calendar) }
+        let now = Date()
+        let active = snapshot.items.filter { $0.isActive(on: now, calendar: calendar) && $0.isScheduled(on: now, calendar: calendar) }
+        let tasks = active.filter { $0.type == "task" }
             .sorted { ($0.date ?? .distantFuture) < ($1.date ?? .distantFuture) }
-        let meeting = active.filter { $0.type == "meeting" && ($0.date.map(calendar.isDateInToday) ?? false) }
-            .sorted { ($0.date ?? .distantFuture) < ($1.date ?? .distantFuture) }.first
-        return WidgetEntry(date: Date(), opacity: snapshot.opacity, tasks: tasks, meeting: meeting)
+        let meetings = active.filter { $0.type == "meeting" }
+            .sorted { ($0.date ?? .distantFuture) < ($1.date ?? .distantFuture) }
+        return WidgetEntry(date: now, opacity: snapshot.opacity, tasks: tasks, meetings: meetings)
     }
 
     private func loadSnapshot() -> SharedSnapshot {
@@ -91,75 +100,45 @@ struct WidgetProvider: TimelineProvider {
 
 struct WidgetContentView: View {
     @Environment(\.widgetFamily) private var family
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let entry: WidgetEntry
 
-    private var widgetSurface: some View {
-        ZStack {
-            (colorScheme == .dark ? Color.black.opacity(0.42) : Color.white.opacity(0.62))
-            RadialGradient(
-                colors: [Color.blue.opacity(colorScheme == .dark ? 0.22 : 0.16), Color.clear],
-                center: .topTrailing,
-                startRadius: 0,
-                endRadius: 180
-            )
-            LinearGradient(
-                colors: [Color.white.opacity(colorScheme == .dark ? 0.12 : 0.42), Color.clear],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-        }
-    }
+    private var widgetSurface: some View { Rectangle().fill(.regularMaterial).opacity(reduceTransparency ? 1 : entry.opacity / 100) }
 
     private var content: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Image(systemName: "checkmark.square.fill")
-                    .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(.blue)
-                    .frame(width: 22, height: 22)
-                    .background(Color.white.opacity(colorScheme == .dark ? 0.1 : 0.42), in: RoundedRectangle(cornerRadius: 7))
-                Text("BluNote · 今天").font(.system(size: 13, weight: .semibold))
-                Spacer()
-                Text(entry.date, style: .date).font(.caption2).foregroundStyle(.secondary)
+        let small = family == .systemSmall
+        let items = entry.meetings + entry.tasks
+        let showMore = !small && items.count > 5
+        let shown = items.prefix(small ? 3 : showMore ? 4 : 5)
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 7) {
+                Text(entry.date.formatted(.dateTime.day())).font(.system(size: small ? 28 : 34, design: .serif)).monospacedDigit()
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(entry.date.formatted(.dateTime.month().weekday())).font(.system(size: 10, weight: .semibold))
+                    if !items.isEmpty { Text("\(entry.meetings.count) 会议 · \(entry.tasks.count) 待办").font(.system(size: 9)).foregroundStyle(.secondary) }
+                }
             }
-            if let meeting = entry.meeting {
+            if items.isEmpty { Text("今天没有安排").font(.caption).foregroundStyle(.secondary) }
+            ForEach(shown) { item in
                 HStack(spacing: 5) {
-                    Image(systemName: "video.fill").foregroundStyle(.purple)
-                    Text(meeting.title).lineLimit(1)
-                    if let date = meeting.date { Spacer(); Text(date, style: .time).foregroundStyle(.secondary) }
-                }
-                .font(.caption)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-                .background(Color.purple.opacity(colorScheme == .dark ? 0.15 : 0.09), in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(colorScheme == .dark ? 0.1 : 0.38), lineWidth: 0.5))
+                    Image(systemName: item.type == "meeting" ? "circle.fill" : "circle").font(.system(size: 8)).foregroundStyle(item.type == "meeting" ? Color.green : Color.secondary)
+                    Text(item.title).lineLimit(1)
+                    Spacer(minLength: 0)
+                    if item.type == "meeting", let date = item.date { Text(date, style: .time).font(.system(size: small ? 9 : 10)).foregroundStyle(.secondary) }
+                }.font(.system(size: small ? 11 : 12, weight: .medium))
             }
-            if entry.tasks.isEmpty && entry.meeting == nil {
-                Spacer()
-                Text("今天没有待办").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-            } else {
-                ForEach(entry.tasks.prefix(family == .systemSmall ? 3 : 5)) { task in
-                    HStack(spacing: 7) {
-                        Image(systemName: "circle").font(.system(size: 11)).foregroundStyle(.secondary)
-                        Text(task.title).font(.caption).lineLimit(1)
-                        Spacer(minLength: 0)
-                    }
-                }
-                Spacer(minLength: 0)
-            }
+            if showMore { Text("还有 \(items.count - 4) 项").font(.system(size: 9)).foregroundStyle(.secondary) }
+            Spacer(minLength: 0)
+            Text("BLUNOTE · DESKTOP").font(.system(size: 9, weight: .medium)).tracking(0.7).foregroundStyle(.secondary)
         }
-        .padding(14)
-        .opacity(entry.opacity / 100)
         .widgetURL(URL(string: "todo-widget://today"))
     }
 
     @ViewBuilder var body: some View {
-        if #available(macOSApplicationExtension 14.0, *) {
+        if #available(macOS 14.0, *) {
             content.containerBackground(for: .widget) { widgetSurface }
         } else {
-            content.background(widgetSurface)
+            content.padding(14).background(widgetSurface)
         }
     }
 }

@@ -82,7 +82,7 @@ describe("calendar", () => {
       id: "completed-meeting", type: "meeting", completed: true, dueAt: null,
       startAt: new Date(2026, 7, 18, 13).toISOString(), endAt: new Date(2026, 7, 18, 14).toISOString(),
     });
-    expect(calendarBadge([pendingTask, completedTask, completedOccurrence, upcomingMeeting, startedMeeting, completedMeeting], date, now)).toEqual({ count: 2, overdue: false });
+    expect(calendarBadge([pendingTask, completedTask, completedOccurrence, upcomingMeeting, startedMeeting, completedMeeting], date, now)).toEqual({ count: 3, overdue: false });
   });
   it("过去日期存在未完成待办时将日历角标标记为逾期", () => {
     const date = new Date(2026, 7, 18, 12);
@@ -149,7 +149,7 @@ describe("calendar", () => {
       endAt: new Date(2026, 7, 18, 12).toISOString(),
     });
     expect(calendarBadge([meeting], date, now)).toEqual({ count: 1, overdue: false });
-    expect(calendarBadge([meeting], date, new Date(2026, 7, 18, 11))).toEqual({ count: 0, overdue: false });
+    expect(calendarBadge([meeting], date, new Date(2026, 7, 18, 11))).toEqual({ count: 1, overdue: false });
     expect(calendarBadge([{ ...meeting, startAt: null }], date, now)).toEqual({ count: 0, overdue: false });
     expect(calendarBadge([{ ...meeting, completed: true }], date, now)).toEqual({ count: 0, overdue: false });
   });
@@ -184,9 +184,9 @@ describe("calendar pending projection and agenda grouping", () => {
     const started = item({ id: "started", type: "meeting", dueAt: null, startAt: new Date(2026, 10, 17, 9).toISOString() });
     const items = [task, completed, recurringDone, upcoming, started];
 
-    expect(pendingCountForDate(items, date, "all", now)).toBe(2);
-    expect(pendingCountForDate(items, date, "task", now)).toBe(1);
-    expect(pendingCountForDate(items, date, "meeting", now)).toBe(1);
+    expect(pendingCountForDate(items, date)).toBe(3);
+    expect(pendingCountForDate(items, date, "task")).toBe(1);
+    expect(pendingCountForDate(items, date, "meeting")).toBe(2);
     expect(isMeetingPending(upcoming, now)).toBe(true);
     expect(isMeetingPending(started, now)).toBe(false);
   });

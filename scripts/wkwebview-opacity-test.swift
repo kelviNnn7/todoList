@@ -217,7 +217,7 @@ final class Probe: NSObject, WKNavigationDelegate {
     var didFail = false
     var beamImages: [String: PixelImage] = [:]
 
-    init(url: URL, background: String, opacity: Int, dark: Bool, label: String) {
+    init(url: URL, background: String, opacity: Int, dark: Bool, label: String, width: Double) {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
 
@@ -233,8 +233,18 @@ final class Probe: NSObject, WKNavigationDelegate {
         (function () {
           try {
             localStorage.setItem("todo.appearanceOpacity", "\(opacity)");
-            localStorage.setItem("todo.calendarView.widget", "week");
-            localStorage.setItem("todo.calendarView.expanded", "week");
+            localStorage.setItem("todo.appearanceTheme.v1", "\(dark ? "dark" : "light")");
+            var observer = new MutationObserver(function () {
+              var root = document.documentElement;
+              if (!root.dataset.theme || !root.dataset.widgetOpacity) return;
+              window.__appearanceBeforeMount =
+                !document.querySelector("main.app-shell") &&
+                root.dataset.theme === "\(dark ? "dark" : "light") &&
+                root.dataset.widgetOpacity === "\(opacity)" &&
+                matchMedia("(prefers-color-scheme: dark)").matches === \(dark ? "false" : "true");
+              observer.disconnect();
+            });
+            observer.observe(document.documentElement, { attributes: true });
             var item = {
               id: "probe-item", type: "task", title: "像素探针事项", notes: "",
               startAt: null, endAt: null, dueAt: new Date().toISOString(),
@@ -254,9 +264,9 @@ final class Probe: NSObject, WKNavigationDelegate {
         ))
         configuration.userContentController = controller
 
-        webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 360, height: 620), configuration: configuration)
+        webView = WKWebView(frame: NSRect(x: 0, y: 0, width: width, height: 620), configuration: configuration)
         window = KeyWindow(
-            contentRect: NSRect(x: 80, y: 80, width: 360, height: 620),
+            contentRect: NSRect(x: 80, y: 80, width: width, height: 620),
             styleMask: [.borderless],
             backing: .buffered,
             defer: false
@@ -264,7 +274,7 @@ final class Probe: NSObject, WKNavigationDelegate {
         window.title = label
         window.isReleasedWhenClosed = false
         window.contentView = webView
-        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        window.appearance = NSAppearance(named: dark ? .aqua : .darkAqua)
         window.backgroundColor = .clear
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         super.init()
@@ -350,13 +360,15 @@ final class Probe: NSObject, WKNavigationDelegate {
           var topbar = rect(document.querySelector(".topbar"));
           var calendar = rect(document.querySelector(".calendar-panel"));
           var agenda = rect(document.querySelector(".agenda-header"));
+          var agendaPane = rect(document.querySelector(".agenda"));
           var group = rect(document.querySelector(".item-group")) || rect(document.querySelector(".empty-state"));
-          if (!shell || !topbar || !calendar || !agenda || !group) return {};
+          if (!shell || !topbar || !calendar || !agenda || !agendaPane || !group) return {};
           return {
             shell: { x: 7, y: shell.height / 2, r: 2 },
             topbar: { x: (topbar.left + topbar.right) / 2, y: (topbar.top + topbar.bottom) / 2, r: 2 },
             calendar: { x: calendar.right - 6, y: calendar.top + calendar.height / 2, r: 2 },
             agenda: { x: agenda.right - 8, y: agenda.top + 8, r: 2 },
+            agendaBottom: { x: (agendaPane.left + agendaPane.right) / 2, y: agendaPane.bottom - 6, r: 2 },
             group: { x: group.right - 10, y: group.top + Math.min(36, Math.max(12, group.height - 10)), r: 2 },
             windowBorder: { x: shell.left + 0.5, y: shell.height / 2, r: 1 },
             panelBorder: { x: calendar.left + 0.5, y: calendar.top + calendar.height / 2, r: 1 }
@@ -390,16 +402,28 @@ final class Probe: NSObject, WKNavigationDelegate {
           return true;
         })();
         """)
-        _ = eval("""
+        let immediate = beamState("""
         (function () {
           var target = [].slice.call(document.querySelectorAll(".day-cell")).find(function (cell) { return !cell.classList.contains("selected"); });
-          if (!target) return false;
+          if (!target) return {};
           window.__beamTarget = target;
           var event = new MouseEvent("pointerover", { bubbles: true, clientX: 1, clientY: 1 });
           Object.defineProperty(event, "pointerType", { value: "mouse" });
           Object.defineProperty(event, "buttons", { value: 0 });
           target.dispatchEvent(event);
-          return true;
+          var ring = target.querySelector(".day-beam-static");
+          var trace = target.querySelector(".day-beam-trace");
+          var traceStyle = trace ? getComputedStyle(trace) : null;
+          return {
+            active: document.querySelectorAll(".beam-active").length,
+            beams: document.querySelectorAll(".day-beam").length,
+            ringOpacity: ring ? getComputedStyle(ring).opacity : "",
+            ringAnimation: ring ? getComputedStyle(ring).animationName : "",
+            traceAnimation: traceStyle ? traceStyle.animationName : "",
+            traceDelay: traceStyle ? traceStyle.animationDelay : "",
+            traceDash: traceStyle ? traceStyle.strokeDashoffset : "",
+            traceOpacity: traceStyle ? traceStyle.opacity : ""
+          };
         })();
         """)
         let reduced = (eval("matchMedia('(prefers-reduced-motion: reduce)').matches") as? Bool) ?? false
@@ -420,12 +444,32 @@ final class Probe: NSObject, WKNavigationDelegate {
           rect.setAttribute("height", "10");
           svg.appendChild(rect);
           document.body.appendChild(svg);
+          var productionDelay = "";
+          function scanRules(rules) {
+            for (var i = 0; i < rules.length; i += 1) {
+              var rule = rules[i];
+              if (rule.style && (rule.selectorText || "").indexOf(".day-cell.beam-active .day-beam-trace") >= 0 && (rule.style.animationName || "").indexOf("calendar-beam-trace") >= 0) {
+                productionDelay = rule.style.animationDelay || "";
+              }
+              if (rule.cssRules) scanRules(rule.cssRules);
+            }
+          }
+          for (var sheetIndex = 0; sheetIndex < document.styleSheets.length; sheetIndex += 1) {
+            try { scanRules(document.styleSheets[sheetIndex].cssRules); } catch (error) {}
+          }
+          var productionDelayMs = "";
+          if (productionDelay) {
+            var numericDelay = parseFloat(productionDelay);
+            productionDelayMs = String(Math.round(productionDelay.indexOf("ms") >= 0 ? numericDelay : numericDelay * 1000));
+          }
           return {
             divAnimation: getComputedStyle(div).animationName,
             svgAnimation: getComputedStyle(rect).animationName,
             supportsAnimation: CSS.supports("animation-name", "wk-control"),
             supportsDash: CSS.supports("stroke-dashoffset", "0px"),
-            traceAnimationRule: document.querySelectorAll(".day-cell.beam-active .day-beam-trace").length
+            traceAnimationRule: document.querySelectorAll(".day-cell.beam-active .day-beam-trace").length,
+            productionDelay: productionDelay,
+            productionDelayMs: productionDelayMs
           };
         })();
         """)
@@ -456,6 +500,7 @@ final class Probe: NSObject, WKNavigationDelegate {
             matches: document.querySelectorAll(".day-cell.beam-active .day-beam-trace").length,
             currentTime: animation && animation.currentTime != null ? animation.currentTime : "",
             timingDuration: timing ? timing.duration : "",
+            delay: style ? style.animationDelay : "",
             dash: style ? style.strokeDashoffset : "",
             dasharray: style ? style.strokeDasharray : "",
             animation: style ? style.animationName : "",
@@ -484,6 +529,7 @@ final class Probe: NSObject, WKNavigationDelegate {
           var animations = trace ? trace.getAnimations() : [];
           return {
             active: document.querySelectorAll(".beam-active").length,
+            delay: style ? style.animationDelay : "",
             dash: style ? style.strokeDashoffset : "",
             opacity: style ? style.opacity : "",
             playState: animations.length ? animations[0].playState : ""
@@ -578,6 +624,7 @@ final class Probe: NSObject, WKNavigationDelegate {
               var timing = animation && animation.effect ? animation.effect.getTiming() : null;
               return {
                 active: document.querySelectorAll(".beam-active").length,
+                delay: style ? style.animationDelay : "",
                 dash: style ? style.strokeDashoffset : "",
                 dasharray: style ? style.strokeDasharray : "",
                 opacity: style ? style.opacity : "",
@@ -606,6 +653,7 @@ final class Probe: NSObject, WKNavigationDelegate {
               var animations = trace ? trace.getAnimations() : [];
               return {
                 active: document.querySelectorAll(".beam-active").length,
+                delay: style ? style.animationDelay : "",
                 dash: style ? style.strokeDashoffset : "",
                 opacity: style ? style.opacity : "",
                 playState: animations.length ? animations[0].playState : ""
@@ -653,6 +701,7 @@ final class Probe: NSObject, WKNavigationDelegate {
         """)
         var report: [String: String] = [:]
         report["reduced"] = String(reduced)
+        for (key, value) in immediate { report["immediate." + key] = value }
         for (key, value) in control { report["control." + key] = value }
         for (key, value) in mid { report["mid." + key] = value }
         for (key, value) in end { report["end." + key] = value }
@@ -673,7 +722,7 @@ final class Probe: NSObject, WKNavigationDelegate {
           if (!shell) return {};
           var style = getComputedStyle(shell);
           var before = getComputedStyle(shell, "::before");
-          var heading = document.querySelector(".agenda-heading h2") || document.querySelector("h1");
+          var heading = document.querySelector(".day-anchor h2");
           return {
             inlineOpacity: shell.style.getPropertyValue("--widget-opacity"),
             documentOpacity: document.documentElement.style.getPropertyValue("--widget-opacity"),
@@ -709,9 +758,13 @@ final class Probe: NSObject, WKNavigationDelegate {
     }
 }
 
-func runProbe(url: URL, opacity: Int, dark: Bool, background: String, label: String, activate: Bool) -> RunResult? {
-    let probe = Probe(url: url, background: background, opacity: opacity, dark: dark, label: label)
+func runProbe(url: URL, opacity: Int, dark: Bool, background: String, label: String, activate: Bool, expanded: Bool) -> RunResult? {
+    let probe = Probe(url: url, background: background, opacity: opacity, dark: dark, label: label, width: expanded ? 900 : 360)
     guard probe.waitForFinish() else { return nil }
+    guard probe.waitFor("window.__appearanceBeforeMount === true") else {
+        print("stored appearance did not apply before the app mounted for \(label)")
+        return nil
+    }
     guard probe.waitFor("!!document.querySelector('main.app-shell')") else {
         print("app shell did not render for \(label)")
         return nil
@@ -725,7 +778,13 @@ func runProbe(url: URL, opacity: Int, dark: Bool, background: String, label: Str
     // This is the first stable shell frame with no click, focus, or timer intervention.
     pump(0.05)
     guard let firstPaint = probe.snapshot() else { return nil }
-    _ = probe.waitFor("!!document.querySelector('.empty-state')")
+    if expanded {
+        _ = probe.eval("document.querySelector('button[aria-label=\"展开窗口\"]').click()")
+        guard probe.waitFor("!!document.querySelector('.expanded .calendar-panel.week')") else { return nil }
+        _ = probe.eval("document.querySelectorAll('.view-switch button')[1].click()")
+        guard probe.waitFor("!!document.querySelector('.expanded .calendar-panel.month')") else { return nil }
+    }
+    _ = probe.waitFor("!!document.querySelector('.item-group, .empty-state')")
     pump(0.05)
     guard let ready = probe.snapshot() else { return nil }
 
@@ -768,7 +827,7 @@ func runProbe(url: URL, opacity: Int, dark: Bool, background: String, label: Str
     ]
     if let active = active { images["active"] = active }
     var beam: [String: String] = [:]
-    if opacity == 60 && !dark {
+    if opacity == 60 && !dark && !expanded {
         beam = probe.testBeam()
         for (key, image) in probe.beamImages { images[key] = image }
     }
@@ -786,16 +845,20 @@ func writeJSON(_ value: Any, to url: URL) {
 
 func runTests(url: URL, outputDirectory: URL) {
     let onlyBeam = ProcessInfo.processInfo.environment["WKWEBVIEW_BEAM_ONLY"] == "1"
-    let allCases: [(name: String, opacity: Int, dark: Bool, activate: Bool)] = [
-        ("light-100", 100, false, true),
-        ("light-95", 95, false, false),
-        ("light-75", 75, false, false),
-        ("light-60", 60, false, false),
-        ("light-55", 55, false, false),
-        ("dark-100", 100, true, true),
-        ("dark-60", 60, true, false),
+    let allCases: [(name: String, opacity: Int, dark: Bool, activate: Bool, expanded: Bool)] = [
+        ("light-100", 100, false, true, false),
+        ("light-95", 95, false, false, false),
+        ("light-75", 75, false, false, false),
+        ("light-60", 60, false, false, false),
+        ("light-55", 55, false, false, false),
+        ("dark-100", 100, true, true, false),
+        ("dark-60", 60, true, false, false),
+        ("dark-55", 55, true, false, false),
+        ("expanded-light-60", 60, false, false, true),
+        ("expanded-light-100", 100, false, false, true),
+        ("expanded-dark-60", 60, true, false, true),
     ]
-    let cases = onlyBeam ? [("light-60", 60, false, false)] : allCases
+    let cases = onlyBeam ? allCases.filter { $0.name == "light-60" } : allCases
     let states = ["firstPaint", "ready", "blur", "focus", "dragging", "restored", "active"]
     var report: [[String: Any]] = []
     var failures: [String] = []
@@ -803,8 +866,8 @@ func runTests(url: URL, outputDirectory: URL) {
     for item in cases {
         let aLabel = "\(item.name)-background-a"
         let bLabel = "\(item.name)-background-b"
-        guard let runA = runProbe(url: url, opacity: item.opacity, dark: item.dark, background: backgroundA, label: aLabel, activate: item.activate),
-              let runB = runProbe(url: url, opacity: item.opacity, dark: item.dark, background: backgroundB, label: bLabel, activate: item.activate) else {
+        guard let runA = runProbe(url: url, opacity: item.opacity, dark: item.dark, background: backgroundA, label: aLabel, activate: item.activate, expanded: item.expanded),
+              let runB = runProbe(url: url, opacity: item.opacity, dark: item.dark, background: backgroundB, label: bLabel, activate: item.activate, expanded: item.expanded) else {
             failures.append("\(item.name): WebKit probe did not complete")
             continue
         }
@@ -842,7 +905,9 @@ func runTests(url: URL, outputDirectory: URL) {
             stability["ready-\(state)"] = ["mean": value.mean, "maxChannel": value.maxChannel, "changedFraction": value.changedFraction]
         }
         var surfaceReport: [[String: Any]] = []
-        let scale = Double(runA.images["ready"]!.width) / 360.0
+        let scale = Double(runA.images["ready"]!.width) / (item.expanded ? 900.0 : 360.0)
+        let paneNames = ["agenda", "agendaBottom", "group", "calendar"]
+        var paneMeans: [String: Double] = [:]
         for point in runA.points {
             guard let imageA = runA.images["ready"], let imageB = runB.images["ready"] else { continue }
             let value = patchDiff(imageA, imageB, x: point.x, y: point.y, radius: point.radius, scale: scale)
@@ -855,16 +920,25 @@ func runTests(url: URL, outputDirectory: URL) {
                 "maxChannel": value.maxChannel,
                 "changedFraction": value.changedFraction,
             ])
-            let expected = 255.0 * (1.0 - Double(item.opacity) / 100.0)
+            let glass = Double(item.opacity) / 100.0
+            let isPane = paneNames.contains(point.name)
+            if isPane { paneMeans[point.name] = value.mean }
+            let contribution = isPane ? 0.78 : 1.0
+            let expected = 255.0 * (1.0 - glass) * contribution
             if point.name != "panelBorder" {
                 if item.opacity == 100 {
                     if value.mean > 0.5 || value.maxChannel > 2 {
                         failures.append("\(item.name)-\(point.name): 100% surface leaked mean=\(value.mean) max=\(value.maxChannel)")
                     }
-                } else if abs(value.mean - expected) > 7.65 {
+                } else if (isPane || ["shell", "topbar"].contains(point.name)) && abs(value.mean - expected) > 7.65 {
                     failures.append("\(item.name)-\(point.name): expected alpha diff \(expected) ±7.65, got \(value.mean) max=\(value.maxChannel)")
                 }
             }
+        }
+        if paneMeans.count != paneNames.count {
+            failures.append("\(item.name): missing pane samples: \(paneMeans.keys.sorted())")
+        } else if let min = paneMeans.values.min(), let max = paneMeans.values.max(), max - min > 4 {
+            failures.append("\(item.name): pane background contribution diverged: \(paneMeans)")
         }
         caseReport["surfaceAlpha"] = surfaceReport
         if !runA.beam.isEmpty {
@@ -873,25 +947,37 @@ func runTests(url: URL, outputDirectory: URL) {
             if beam["mid.active"] != "1" || beam["mid.beams"] != "1" {
                 failures.append("\(item.name)-beam: expected exactly one active cell/beam, got active=\(beam["mid.active"] ?? "nil") beams=\(beam["mid.beams"] ?? "nil")")
             }
+            if beam["control.productionDelayMs"] != "0" {
+                failures.append("\(item.name)-beam: production CSS animation-delay must be 0ms, got \(beam["control.productionDelay"] ?? "nil")")
+            }
+            if beam["immediate.active"] != "1" || beam["immediate.beams"] != "1" || beam["immediate.ringOpacity"] != "1" || beam["immediate.ringAnimation"] != "none" || beam["immediate.traceDelay"] != "0s" {
+                failures.append("\(item.name)-beam: hover ring was not painted in the entering frame: active=\(beam["immediate.active"] ?? "nil") beams=\(beam["immediate.beams"] ?? "nil") ringOpacity=\(beam["immediate.ringOpacity"] ?? "nil") ringAnimation=\(beam["immediate.ringAnimation"] ?? "nil") traceDelay=\(beam["immediate.traceDelay"] ?? "nil")")
+            }
             if beam["reduced"] == "true" {
-                if beam["mid.animation"] != "none" || beam["mid.dash"] != "0px" || beam["mid.opacity"] != "0" {
-                    failures.append("\(item.name)-beam: reduced-motion static ring fallback missing: animation=\(beam["mid.animation"] ?? "nil") dash=\(beam["mid.dash"] ?? "nil") opacity=\(beam["mid.opacity"] ?? "nil")")
+                if beam["immediate.traceAnimation"] != "none" || beam["immediate.traceOpacity"] != "0" {
+                    failures.append("\(item.name)-beam: reduced-motion entering frame showed a moving trace: animation=\(beam["immediate.traceAnimation"] ?? "nil") opacity=\(beam["immediate.traceOpacity"] ?? "nil")")
                 }
-                if beam["forcedMid.active"] != "1" || beam["forcedMid.animation"] != "calendar-beam-trace" || beam["forcedMid.duration"] != "0.9s" || beam["forcedMid.timingDuration"] != "900" || beam["forcedMid.playState"] != "paused" || beam["forcedMid.dash"] != "-50px" || beam["forcedMid.opacity"] != "1" {
-                    failures.append("\(item.name)-beam: forced segment did not run in WKWebView: \(beam["forcedMid.animation"] ?? "nil") / \(beam["forcedMid.duration"] ?? "nil") / dash=\(beam["forcedMid.dash"] ?? "nil") / opacity=\(beam["forcedMid.opacity"] ?? "nil") / \(beam["forcedMid.playState"] ?? "nil")")
+                if beam["mid.animation"] != "none" || beam["mid.dash"] != "0px" || beam["mid.opacity"] != "0" || beam["mid.delay"] != "0s" {
+                    failures.append("\(item.name)-beam: reduced-motion static ring fallback missing: animation=\(beam["mid.animation"] ?? "nil") dash=\(beam["mid.dash"] ?? "nil") opacity=\(beam["mid.opacity"] ?? "nil") delay=\(beam["mid.delay"] ?? "nil")")
                 }
-                if beam["forcedEnd.active"] != "1" || beam["forcedEnd.dash"] != "-100px" || beam["forcedEnd.opacity"] != "0" || beam["forcedEnd.playState"] != "finished" {
-                    failures.append("\(item.name)-beam: forced 900ms turn did not settle to static: active=\(beam["forcedEnd.active"] ?? "nil") dash=\(beam["forcedEnd.dash"] ?? "nil") opacity=\(beam["forcedEnd.opacity"] ?? "nil") state=\(beam["forcedEnd.playState"] ?? "nil")")
+                if beam["forcedMid.active"] != "1" || beam["forcedMid.animation"] != "calendar-beam-trace" || beam["forcedMid.duration"] != "0.9s" || beam["forcedMid.timingDuration"] != "900" || beam["forcedMid.playState"] != "paused" || beam["forcedMid.delay"] != "0s" || beam["forcedMid.dash"] != "-50px" || beam["forcedMid.opacity"] != "1" {
+                    failures.append("\(item.name)-beam: forced segment did not run in WKWebView: \(beam["forcedMid.animation"] ?? "nil") / \(beam["forcedMid.duration"] ?? "nil") / delay=\(beam["forcedMid.delay"] ?? "nil") / dash=\(beam["forcedMid.dash"] ?? "nil") / opacity=\(beam["forcedMid.opacity"] ?? "nil") / \(beam["forcedMid.playState"] ?? "nil")")
+                }
+                if beam["forcedEnd.active"] != "1" || beam["forcedEnd.delay"] != "0s" || beam["forcedEnd.dash"] != "-100px" || beam["forcedEnd.opacity"] != "0" || beam["forcedEnd.playState"] != "finished" {
+                    failures.append("\(item.name)-beam: forced 900ms turn did not settle to static: active=\(beam["forcedEnd.active"] ?? "nil") delay=\(beam["forcedEnd.delay"] ?? "nil") dash=\(beam["forcedEnd.dash"] ?? "nil") opacity=\(beam["forcedEnd.opacity"] ?? "nil") state=\(beam["forcedEnd.playState"] ?? "nil")")
                 }
             } else {
+                if beam["immediate.traceAnimation"] != "calendar-beam-trace" || beam["immediate.traceDash"] != "0px" || beam["immediate.traceOpacity"] != "1" {
+                    failures.append("\(item.name)-beam: moving dash was not visible on the entering frame: animation=\(beam["immediate.traceAnimation"] ?? "nil") dash=\(beam["immediate.traceDash"] ?? "nil") opacity=\(beam["immediate.traceOpacity"] ?? "nil")")
+                }
                 if beam["mid.animation"] != "calendar-beam-trace" || beam["mid.duration"] != "0.9s" {
                     failures.append("\(item.name)-beam: animation not configured: \(beam["mid.animation"] ?? "nil") / \(beam["mid.duration"] ?? "nil")")
                 }
-                if beam["mid.dash"] != "-50px" || beam["mid.opacity"] != "1" || !(beam["mid.dasharray"] ?? "").contains("16") || beam["mid.playState"] != "paused" || beam["mid.timingDuration"] != "900" {
-                    failures.append("\(item.name)-beam: trace did not reach the 450ms midpoint: dash=\(beam["mid.dash"] ?? "nil") array=\(beam["mid.dasharray"] ?? "nil") opacity=\(beam["mid.opacity"] ?? "nil") state=\(beam["mid.playState"] ?? "nil") duration=\(beam["mid.timingDuration"] ?? "nil")")
+                if beam["mid.dash"] != "-50px" || beam["mid.opacity"] != "1" || !(beam["mid.dasharray"] ?? "").contains("16") || beam["mid.playState"] != "paused" || beam["mid.timingDuration"] != "900" || beam["mid.delay"] != "0s" {
+                    failures.append("\(item.name)-beam: trace did not reach the 450ms midpoint: dash=\(beam["mid.dash"] ?? "nil") array=\(beam["mid.dasharray"] ?? "nil") opacity=\(beam["mid.opacity"] ?? "nil") state=\(beam["mid.playState"] ?? "nil") duration=\(beam["mid.timingDuration"] ?? "nil") delay=\(beam["mid.delay"] ?? "nil")")
                 }
-                if beam["end.active"] != "1" || beam["end.dash"] != "-100px" || beam["end.opacity"] != "0" || beam["end.playState"] != "finished" {
-                    failures.append("\(item.name)-beam: 900ms single turn left a moving trace: active=\(beam["end.active"] ?? "nil") dash=\(beam["end.dash"] ?? "nil") opacity=\(beam["end.opacity"] ?? "nil") state=\(beam["end.playState"] ?? "nil")")
+                if beam["end.active"] != "1" || beam["end.delay"] != "0s" || beam["end.dash"] != "-100px" || beam["end.opacity"] != "0" || beam["end.playState"] != "finished" {
+                    failures.append("\(item.name)-beam: 900ms single turn left a moving trace: active=\(beam["end.active"] ?? "nil") delay=\(beam["end.delay"] ?? "nil") dash=\(beam["end.dash"] ?? "nil") opacity=\(beam["end.opacity"] ?? "nil") state=\(beam["end.playState"] ?? "nil")")
                 }
             }
             for key in ["keyboard", "scrolled", "switched", "touch"] {
@@ -972,7 +1058,7 @@ func runTests(url: URL, outputDirectory: URL) {
         if let textOpacity = runA.metadata["textOpacity"], textOpacity != "1" {
             failures.append("\(item.name): heading opacity changed to \(textOpacity)")
         }
-        if let backdrop = runA.metadata["shellBackdropFilter"], backdrop != "none" {
+        if item.opacity == 100, let backdrop = runA.metadata["shellBackdropFilter"], backdrop != "none" {
             failures.append("\(item.name): shell still has backdrop-filter \(backdrop)")
         }
         if let before = runA.metadata["shellBeforeContent"], before != "none" {

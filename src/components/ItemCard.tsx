@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Bell, BellRing, Check, ChevronDown, ChevronRight, Clock3, MapPin, Pencil, Repeat2, Trash2, Video } from "lucide-react";
 import { format, isSameDay, parseISO } from "date-fns";
 import type { TodoItem } from "../types";
@@ -14,15 +14,17 @@ interface Props {
   onChange: (item: TodoItem) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
   onEdit: (item: TodoItem, trigger?: HTMLElement) => void;
+  onViewInCalendar?: (item: TodoItem) => void;
 }
 
 const reminderStatusLabel = { none: "未设置", pending: "等待提醒", fired: "已提醒", snoozed: "稍后提醒" } as const;
 
-export function ItemCard({ item, now = new Date(), autoExpand = false, expanded, onToggleExpanded, onChange, onDelete, onEdit }: Props) {
+export function ItemCard({ item, now = new Date(), autoExpand = false, expanded, onToggleExpanded, onChange, onDelete, onEdit, onViewInCalendar }: Props) {
   const [internalExpanded, setInternalExpanded] = useState(autoExpand);
   const [lastAutoExpand, setLastAutoExpand] = useState(autoExpand);
   const [customReminder, setCustomReminder] = useState("");
   const [busy, setBusy] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const expandTrigger = useRef<HTMLButtonElement>(null);
   const details = useRef<HTMLDivElement>(null);
   if (autoExpand !== lastAutoExpand) {
@@ -30,6 +32,11 @@ export function ItemCard({ item, now = new Date(), autoExpand = false, expanded,
     if (autoExpand) setInternalExpanded(true);
   }
   const isExpanded = expanded ?? internalExpanded;
+  useEffect(() => {
+    if (!confirmDelete) return;
+    const timer = window.setTimeout(() => setConfirmDelete(false), 3000);
+    return () => window.clearTimeout(timer);
+  }, [confirmDelete]);
   const done = item.subtasks.filter((subtask) => subtask.completed).length;
   const progress = item.subtasks.length ? Math.round(done / item.subtasks.length * 100) : item.completed ? 100 : 0;
   const overdue = isOverdue(item, now);
@@ -37,11 +44,13 @@ export function ItemCard({ item, now = new Date(), autoExpand = false, expanded,
   const meetingStarted = item.type === "meeting" && !item.completed && Boolean(item.startAt && !isMeetingPending(item, now));
 
   function setExpanded(next: boolean) {
+    if (!next) setConfirmDelete(false);
     if (!next && details.current?.contains(document.activeElement)) {
       requestAnimationFrame(() => expandTrigger.current?.focus());
     }
     if (onToggleExpanded) onToggleExpanded(next);
     else setInternalExpanded(next);
+    if (next) requestAnimationFrame(() => details.current?.parentElement?.querySelector(".item-main")?.scrollIntoView?.({ block: "nearest" }));
   }
 
   async function run(next: TodoItem) {
@@ -84,17 +93,15 @@ export function ItemCard({ item, now = new Date(), autoExpand = false, expanded,
       : "";
   const reminderLabel = item.reminderAt ? format(parseISO(item.reminderAt), isSameDay(parseISO(item.reminderAt), now) ? "HH:mm" : "M月d日 HH:mm") : "";
   const detailsId = `item-details-${item.id}`;
+  const checkControl = <button className={`check ${item.type === "meeting" ? "meeting-check" : ""}`}
+    onClick={toggleItem} aria-label={item.completed ? "标记为未完成" : "标记为完成"}
+    aria-pressed={item.completed} aria-busy={busy} data-check-id={item.id}>
+    {(item.completed || item.type === "meeting") && <Check size={13} strokeWidth={3}/>}
+  </button>;
 
-  return <article className={`item-row ${item.type} ${item.completed ? "completed" : ""} ${overdue ? "overdue" : ""}`} data-item-id={item.id}>
+  return <article role="listitem" className={`item-row ${item.type} ${item.completed ? "completed" : ""} ${overdue ? "overdue" : ""} ${meetingStarted ? "meeting-started" : ""}`} data-item-id={item.id} onKeyDown={(event) => { if (event.key === "Escape" && isExpanded) { event.stopPropagation(); setExpanded(false); requestAnimationFrame(() => expandTrigger.current?.focus()); } }}>
     <div className="item-main">
-      <button
-        className="check"
-        onClick={toggleItem}
-        aria-label={item.completed ? "标记为未完成" : "标记为完成"}
-        aria-pressed={item.completed}
-        aria-busy={busy}
-        data-check-id={item.id}
-      >{item.completed && <Check size={13} strokeWidth={3}/>}</button>
+      {item.type === "meeting" ? <div className="meeting-clock"><time>{when || "全天"}</time>{item.endAt && <span>{format(parseISO(item.endAt), "HH:mm")}</span>}{checkControl}</div> : checkControl}
       <button className="item-content" onClick={() => setExpanded(!isExpanded)} aria-expanded={isExpanded} aria-controls={detailsId}>
         <span className="item-title-row">
           <strong title={item.title}>{item.title}</strong>
@@ -102,10 +109,12 @@ export function ItemCard({ item, now = new Date(), autoExpand = false, expanded,
           {item.type === "meeting" && <span className="meeting-tag">会议</span>}
           {item.completed && <span className="done-badge">已完成</span>}
         </span>
-        {(when || recurring || overdue || meetingStarted || (item.type === "meeting" && item.reminderMinutes != null) || (item.type === "task" && item.reminderAt)) && <span className="item-meta">
-          {when && <><Clock3 size={12}/><span>{when}</span></>}
+        {(when || recurring || overdue || meetingStarted || item.location || item.meetingUrl || (item.type === "meeting" && item.reminderMinutes != null) || (item.type === "task" && item.reminderAt)) && <span className="item-meta">
+          {item.type === "task" && when && <><Clock3 size={12}/><span>{when}</span></>}
           {recurring && <><Repeat2 size={12}/><span>每周</span></>}
-          {item.type === "meeting" && item.reminderMinutes != null && <><Bell size={12}/><span>提前 {item.reminderMinutes} 分钟提醒</span></>}
+          {item.type === "meeting" && item.location && <><MapPin size={12}/><span className="item-location">{item.location}</span></>}
+          {item.type === "meeting" && !item.location && item.meetingUrl && <><Video size={12}/><span>线上会议</span></>}
+          {item.type === "meeting" && !meetingStarted && item.reminderMinutes != null && <><Bell size={12}/><span>提前 {item.reminderMinutes} 分钟提醒</span></>}
           {item.type === "task" && item.reminderAt && <><Bell size={12}/><span>{reminderLabel} 提醒</span></>}
           {item.reminderStatus === "fired" && <em>待处理提醒</em>}
           {meetingStarted && <em className="started">已开始</em>}
@@ -142,8 +151,9 @@ export function ItemCard({ item, now = new Date(), autoExpand = false, expanded,
         {subtask.dueAt && <time>{format(parseISO(subtask.dueAt), "M/d HH:mm")}</time>}
       </label>)}
       <div className="item-actions">
+        {item.type === "meeting" && item.startAt && onViewInCalendar && <button className="edit-link" onClick={() => onViewInCalendar(item)}>在日历中查看</button>}
         <button className="edit-link" onClick={(event) => onEdit(item, event.currentTarget)} aria-label={`编辑${item.type === "meeting" ? "会议" : "任务"}：${item.title}`}><Pencil size={14}/>编辑事项</button>
-        <button className="danger-link" onClick={() => void onDelete(item.id)} aria-label={`删除${item.type === "meeting" ? "会议" : "任务"}：${item.title}`}><Trash2 size={14}/>删除事项</button>
+        <button className="danger-link" onClick={() => { if (!confirmDelete) { setConfirmDelete(true); return; } setConfirmDelete(false); void onDelete(item.id); }} aria-label={`${confirmDelete ? "确认删除" : "删除"}${item.type === "meeting" ? "会议" : "任务"}：${item.title}`}><Trash2 size={14}/>{confirmDelete ? "确认删除" : "删除事项"}</button>
       </div>
     </div>}
   </article>;

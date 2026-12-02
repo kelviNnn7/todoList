@@ -82,6 +82,19 @@ describe("ItemForm editing", () => {
 });
 
 describe("ItemForm quick create and failure handling", () => {
+  it.each(["metaKey", "ctrlKey"])("在备注内用 %s + Enter 保存，组合输入和保存中不重复触发", (modifier) => {
+    const onSave = vi.fn().mockImplementation(() => new Promise(() => {}));
+    render(<ItemForm date={new Date(2026, 10, 17)} initialType="meeting" onClose={vi.fn()} onSave={onSave}/>);
+    fireEvent.change(screen.getByRole("textbox", { name: /标题/ }), { target: { value: "快捷保存" } });
+    const notes = screen.getByRole("textbox", { name: "备注" });
+    fireEvent.change(notes, { target: { value: "会议备注" } });
+    fireEvent.keyDown(notes, { key: "Enter", [modifier]: true, isComposing: true });
+    expect(onSave).not.toHaveBeenCalled();
+    fireEvent.keyDown(notes, { key: "Enter", [modifier]: true });
+    fireEvent.keyDown(notes, { key: "Enter", [modifier]: true });
+    expect(onSave).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ notes: "会议备注" }));
+  });
+
   it("会议初始类型直接展开时间字段，鼠标和键盘都可编辑默认值", async () => {
     const user = userEvent.setup(); const onSave = vi.fn().mockResolvedValue(undefined);
     render(<ItemForm date={new Date(2026, 10, 17)} initialType="meeting" onClose={vi.fn()} onSave={onSave}/>);

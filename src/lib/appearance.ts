@@ -4,6 +4,11 @@ export const MIN_WIDGET_OPACITY = 55;
 export const MAX_WIDGET_OPACITY = 100;
 export const WIDGET_OPACITY_STEP = 5;
 export const DEFAULT_WIDGET_OPACITY = 95;
+export type AppearanceTheme = "system" | "light" | "dark";
+
+export function normalizeTheme(value: unknown): AppearanceTheme {
+  return value === "light" || value === "dark" ? value : "system";
+}
 
 /**
  * Normalizes the persisted appearance value to the 55–100 / step-5 domain.

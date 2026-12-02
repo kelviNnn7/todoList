@@ -7,6 +7,11 @@
  */
 (function () {
   try {
+    var theme = window.localStorage.getItem("todo.appearanceTheme.v1");
+    if (theme !== "light" && theme !== "dark") {
+      theme = window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    }
+    document.documentElement.dataset.theme = theme;
     var raw = window.localStorage.getItem("todo.appearanceOpacity");
     if (raw === null) return;
     var value = Number(raw);
