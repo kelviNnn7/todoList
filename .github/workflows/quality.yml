@@ -33,7 +33,7 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
-        with: { ref: fad809476755fcb0d9a6954873ca530c6fb5e439 }
+        with: { ref: a3451cea049ae50165aa18fce66364ad9e7e0d72 }
       - uses: actions/setup-node@v5
         with: { node-version: 22, cache: npm }
       - uses: dtolnay/rust-toolchain@stable
