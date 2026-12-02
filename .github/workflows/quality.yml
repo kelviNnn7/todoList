@@ -30,9 +30,10 @@ jobs:
       - run: cargo audit --file src-tauri/Cargo.lock
 
   native:
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
+        with: { ref: fad809476755fcb0d9a6954873ca530c6fb5e439 }
       - uses: actions/setup-node@v5
         with: { node-version: 22, cache: npm }
       - uses: dtolnay/rust-toolchain@stable
@@ -47,6 +48,7 @@ jobs:
         run: npm run test:webkit
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
       - run: brew install xcodegen
       - run: bash scripts/build-macos-dmg.sh
       - uses: actions/upload-artifact@v4
