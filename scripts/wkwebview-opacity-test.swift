@@ -234,17 +234,17 @@ final class Probe: NSObject, WKNavigationDelegate {
           try {
             localStorage.setItem("todo.appearanceOpacity", "\(opacity)");
             localStorage.setItem("todo.appearanceTheme.v1", "\(dark ? "dark" : "light")");
-            var observer = new MutationObserver(function () {
+            document.addEventListener("load", function (event) {
+              var script = event.target;
+              if (!(script instanceof HTMLScriptElement) || !script.src ||
+                  new URL(script.src).pathname !== "/appearance-bootstrap.js") return;
               var root = document.documentElement;
-              if (!root.dataset.theme || !root.dataset.widgetOpacity) return;
-              window.__appearanceBeforeMount =
-                !document.querySelector("main.app-shell") &&
-                root.dataset.theme === "\(dark ? "dark" : "light") &&
-                root.dataset.widgetOpacity === "\(opacity)" &&
-                matchMedia("(prefers-color-scheme: dark)").matches === \(dark ? "false" : "true");
-              observer.disconnect();
-            });
-            observer.observe(document.documentElement, { attributes: true });
+              window.__appearanceBeforeMount = {
+                theme: root.dataset.theme,
+                opacity: root.dataset.widgetOpacity,
+                shellMounted: !!document.querySelector("main.app-shell")
+              };
+            }, true);
             var item = {
               id: "probe-item", type: "task", title: "像素探针事项", notes: "",
               startAt: null, endAt: null, dueAt: new Date().toISOString(),
@@ -274,7 +274,9 @@ final class Probe: NSObject, WKNavigationDelegate {
         window.title = label
         window.isReleasedWhenClosed = false
         window.contentView = webView
-        window.appearance = NSAppearance(named: dark ? .aqua : .darkAqua)
+        let systemAppearance = NSAppearance(named: dark ? .aqua : .darkAqua)
+        window.appearance = systemAppearance
+        webView.appearance = systemAppearance
         window.backgroundColor = .clear
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         super.init()
@@ -761,8 +763,12 @@ final class Probe: NSObject, WKNavigationDelegate {
 func runProbe(url: URL, opacity: Int, dark: Bool, background: String, label: String, activate: Bool, expanded: Bool) -> RunResult? {
     let probe = Probe(url: url, background: background, opacity: opacity, dark: dark, label: label, width: expanded ? 900 : 360)
     guard probe.waitForFinish() else { return nil }
-    guard probe.waitFor("window.__appearanceBeforeMount === true") else {
-        print("stored appearance did not apply before the app mounted for \(label)")
+    let expectedTheme = dark ? "dark" : "light"
+    let bootstrap = probe.eval("window.__appearanceBeforeMount || null") as? [String: Any]
+    guard bootstrap?["theme"] as? String == expectedTheme,
+          bootstrap?["opacity"] as? String == String(opacity),
+          bootstrap?["shellMounted"] as? Bool == false else {
+        print("stored appearance did not apply before the app mounted for \(label): \(String(describing: bootstrap))")
         return nil
     }
     guard probe.waitFor("!!document.querySelector('main.app-shell')") else {
